@@ -106,6 +106,11 @@ backlog. No open-ended design rounds.
 
 The phase list is in `docs/build-plan.md`.
 
+**Working-tree hygiene (owner, 2026-12-22).** Never `rm` a tracked file. Every cleanup starts with
+`git status` and touches only untracked files. To remove a tracked file on purpose, use `git rm` as
+part of a reviewed change, with the reason in the commit. Scratch work goes in the session
+scratchpad, never in the repository.
+
 ## Commits
 
 - Conventional Commits style.

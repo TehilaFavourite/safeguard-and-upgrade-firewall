@@ -117,3 +117,16 @@ At queue time, as both entry targets and value recipients, these are rejected: `
   the guard and `address(0)` for spenders; MULTISEND_CALL_ONLY is included because the list is
   shared (minor choice, fails closed). A CAP token has no forbidden list, and `address(0)` there
   means ETH.
+
+## Amendment (owner, 2026-12-22; Phase 8, 8.Q5): the AUTHORITY kind
+
+- **`ItemKind.AUTHORITY = 7`**, payload exactly `abi.encode(address authority, uint256
+  withdrawalPeriod)`: a clean address word, and the same forbidden targets as entries (SAFE, the
+  guard, MULTISEND_CALL_ONLY, PERMIT2, `address(0)`). A period over 365 days reverts
+  `PeriodTooLarge(period)`. That keeps `eta` from overflowing and stops a typo from freezing
+  upgrades.
+- Delay at queue: 48h, unless the period is lower than the stored period (registered or kept after
+  deregistration). Then it waits `upgradeDelay(stored period)` (ADR 0011 amendment).
+- `remove(AUTHORITY, abi.encode(address[]))` deregisters, immediately, 1-32 items. It clears the
+  flag, keeps the period, and advances the AUTHORITY and UPGRADE epochs.
+- **An ALLOW_ENTRY for a T selector reverts `SelectorReserved`** (as O16 does for approvals).

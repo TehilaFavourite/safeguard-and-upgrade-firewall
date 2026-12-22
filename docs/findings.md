@@ -46,3 +46,56 @@ forwards ETH. Tests that treat it as an EOA silently test something else on the 
 
 **What it changed.** All test recipients use `_eoa(label)`. The Phase 6 allowlist must never rely
 on a recipient being code-free (`docs/threat-model.md` §8).
+
+## 4. Slither silently skipped the allowlist check for a phase (Phase 7)
+
+**Finding.** Slither 0.11.6 fails to build its intermediate representation for any function that
+calls a library function named `selector`. Its `propagate_types` (`slithir/convert.py`) treats
+every member access named `selector` as a function-selector lookup (`f.selector`). When a library
+is on the left (`CallViewReader.selector(data)`), it reads `.type` on a `Contract` object and
+throws. Slither **logs the error, still reports success**, and every detector then skips the
+function. `SafeFirewallGuard._checkAllowed`, step 5 of the pipeline, went unanalysed from Phase 6,
+when it was written, until Phase 7.
+
+**How it was found.** Phase 7 moved the only call to `_checkAllowed` into `_checkOrdinaryCall`,
+which used the same library function and so failed too. With the caller skipped, Slither reported
+`_checkAllowed` and `_tokenHeadWords` as dead code and the constant `ETH` as unused, and those code
+paths were clearly live. Running Slither's Python API on a `git archive` of the Phase 6 tree showed
+the same IR error for `_checkAllowed`.
+
+**What it changed.**
+- `CallViewReader.selector` is now `selectorOf`. Bytecode changed only through the
+  re-baselined hashes (ADR 0022); there is no behaviour change.
+- `script/check-slither.sh` keeps Slither's log and fails on any `Impossible to generate IR` line.
+  It was checked on the Phase 6 tree, where it fails naming `_checkAllowed`.
+- With the full analysis, two `timestamp` entries pruned in Phase 6 were only "gone" because of the
+  blind spot. They are re-accepted (`docs/slither-triage.md` #31, #37-38).
+
+**General lesson.** A static-analysis gate that passes proves only what the tool actually analysed.
+A tool that degrades silently must have its own failure output checked.
+
+## 5. Deregistering and then re-registering a proxy could shorten its exit window (Phase 8)
+
+**Finding.** Two approved rules combined into a bypass:
+- ADR 0011: lowering an authority's withdrawal period waits for its current upgrade delay.
+- G.Q4: deregistering is immediate and kills pending upgrades, and registering is a 48h config
+  change.
+
+So a proxy registered with a 31-day withdrawal period (upgrade delay 32 days) could be deregistered
+at once, re-registered with period 0 after 48h, and upgraded 7 days later. That is about 9 days in
+total, so downstream users would get under a third of the exit window ADR 0006 promises them.
+
+**How it was found.** Writing the Phase 8 invariants, before any code. Each rule was sound on its
+own. The bypass only shows up when every path to a lower period is listed, and "remove, then add
+again" is one of them.
+
+**What it changed (8.Q1 A).**
+- Deregistering keeps the period, and re-registering lower is a lowering that waits the old delay.
+- A per-target UPGRADE epoch kills pending upgrades permanently on deregistration, so
+  re-registering can't revive them.
+
+Pinned by `test_Deregister_ThenReregisterLowerWaitsOldUpgradeDelay` and
+`test_Deregister_ReregisterDoesNotRevivePendingUpgrade` (ADR 0011 amendment).
+
+**General lesson.** For any value whose decrease is slowed down, check every operation sequence
+that ends at a lower value, not just the direct setter.

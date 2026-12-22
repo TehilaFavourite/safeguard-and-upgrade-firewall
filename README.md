@@ -95,6 +95,20 @@ Two jobs run in GitHub Actions:
 - **unit:** format check, build, unit tests, coverage, gas snapshot check and Slither, on every push.
 - **fork:** the full suite against forked mainnet Safes.
 
+## Operations: reading the guard's settings
+
+To save bytecode, the guard has no getters for its fixed settings (ADR 0026, lever 2). Only `SAFE()`, `getItem(id)` and `supportsInterface` remain. The values can still be read:
+
+| Value | Where it lives | How to read it |
+|---|---|---|
+| Guardian | storage slot 1 | `cast storage <guard> 1`; changes emit `GuardianChanged(previous, current)` |
+| Expected singleton | storage slot 0 | `cast storage <guard> 0` |
+| `MultiSendCallOnly`, Permit2, GuardPolicy | immutables in the runtime code, not in storage | the `FirewallConfig` in the factory's `deploy` calldata; check it against the `configHash` in `GuardDeployed(safe, guard, configHash)` (`keccak256(abi.encode(config))`), and the guard address commits to it through CREATE2 |
+| Delays (72h escape, 48h config and guardian, 14-day expiry) | constants in the code (ADR 0011) | every queued item's `Queued` event carries its `eta` and `expiresAt` |
+| Key epochs | storage slot 4 (a mapping) | `cast storage <guard> $(cast index bytes32 <key> 4)`; changes emit `KeyEpochAdvanced(key, epoch)` |
+
+The slot numbers come from `forge inspect SafeFirewallGuard storageLayout`. Re-check them after any change to the guard's storage.
+
 ## Known limitations
 
 - Targets Safe v1.5.0 on Ethereum mainnet, with ETH and ERC-20 only.

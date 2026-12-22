@@ -200,6 +200,18 @@ Guard + factory, install checker, alert bot, Bybit fork demo, runbook.
 
 ## Open v1 items (decide before writing tests)
 
+**Open (Phase 9, 2026-12-22), sent to the owner:**
+- **9.Q1 Initial configuration (gap).** ADR 0002 says "the initial configuration at deployment is
+  the only other immediate change", but `FirewallConfig` carries no items, and `queue` can't be
+  called inside the install batch: `_path` isn't SIGNED there, because the cached guard was 0
+  (`Safe.sol:149`), so `queue` reverts `NotSignedPath`. As built, a fresh install allows only
+  self-call items, the escape path and cancellation until 48h config items mature.
+- **9.Q2 Module-list hash convention** for `InstallChecker`.
+- **9.Q3 What else the checker asserts** (singleton and guard slots, fallback handler).
+- **9.Q4 Checker shape**: one shared stateless contract reading `msg.sender`, or a per-Safe
+  parameter.
+- **9.Q5 Tooling** for the approval scan and the revocation dry run.
+
 Resolved 2026-12-22 (Phase 6, ADR 0025 amendment, ADR 0018, ADR 0023 D6): 6.Q5, one
 `remove(kind, payload)` for removable kinds only; 6.Q6, `ALLOW_ENTRY` replaces `CONFIG` at index 2
 and `VALUE_RECIPIENT` is appended; 6.Q7, family-tagged keys for every family; A1-A14 approved,
@@ -233,9 +245,33 @@ arithmetic" was removed from lever 1 (inlined it is 96 B smaller). Also resolved
   calldata must not do so for `transfer`, `transferFrom`, `approve`, `increaseAllowance` or
   `setApprovalForAll`.
 
-**Open (Phase 8 budget, 2026-12-22): B.Q1, waiting on the owner.** The recalibrated
-end-of-Phase-8 projection is over 23,500 B even with levers 1 and 2. The numbers are in ADR 0026,
-"Budget check: Phase 7 boundary". Phase 8 doesn't start until this is answered.
+Resolved 2026-12-22 (B.Q1, owner): build Phase 8 for real and measure, with lever 1 applied to
+decoding the implementation address. If the guard is at most 23,500 B, finish Phase 8. If it is over,
+move the singleton-migration item (ADR 0015) to the v2 backlog and remove its code. v1 migration
+then means: remove the guard through the 72h escape, migrate, reinstall. That reopens an unguarded
+window and is recorded as an accepted limitation (ADR 0015, threat model, `docs/runbook.md`).
+Re-measure. If still over, stop; the second-contract option is not started.
+
+Resolved 2026-12-22 (Phase 8, owner): 8.Q1-8.Q5.
+- 8.Q1 A: deregistering keeps the period, and re-registering lower is a lowering (it waits the old
+  upgrade delay). A per-target UPGRADE epoch kills pending upgrades permanently. T selectors on a
+  deregistered target are rejected (ADR 0011 amendment; `docs/findings.md` #5).
+- 8.Q2 A: payload shapes per class, with Phase 5 self-call payloads unchanged. The exact data in
+  the call hash binds the initializer. Canonical `*AndCall` data (ADR 0006 amendment, ADR 0015
+  amendment).
+- 8.Q3: table T = `upgradeTo`, `upgradeToAndCall`, `upgrade`, `upgradeAndCall`, `changeAdmin`,
+  `changeProxyAdmin`, `transferOwnership`, `grantRole`, `beginDefaultAdminTransfer`,
+  `renounceOwnership`, `renounceRole`, each checked with `cast sig` (ADR 0006 amendment).
+- 8.Q4 A: the implementation's code must exist with the bound hash, and must not be a 7702
+  designator, at queue time and at execute. A13 covers allowlist target decisions only.
+- 8.Q5 A: `AUTHORITY = 7`, payload `(authority, withdrawalPeriod)`, a period over 365 days reverts
+  `PeriodTooLarge`, and an ALLOW_ENTRY for a T selector reverts `SelectorReserved` (ADR 0025
+  amendment).
+
+Resolved 2026-12-22 (8.Q6 A, ADR 0026): T is a constant pre-filter in the guard, from one library
+shared with GuardPolicy. The policy does the canonical check and decodes the implementation
+address, only for T selectors. The delay is computed inline in the guard. Lever 1 now means moving
+code to the policy only where measurement shows it saves bytes.
 
 Resolved 2026-12-22 (S.Q2, ADR 0026): consolidated generic design (variant C). Config payloads are
 decoded by GuardPolicy into `(bytes32 key, bytes32[5] words)`. The 22,000 B continue threshold is

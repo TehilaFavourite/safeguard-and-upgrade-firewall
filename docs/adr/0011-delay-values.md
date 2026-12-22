@@ -64,3 +64,23 @@ is the target's delay at execute time, **and** the target is still registered. R
 withdrawal period after an upgrade was queued therefore extends that upgrade's wait to the new
 exit window without a re-queue. Deregistering a target kills its pending upgrades. The item still
 expires 14 days after its ETA.
+
+## Amendment (owner, 2026-12-22; Phase 8, 8.Q1): deregistration can't shorten an exit window
+
+**The gap.** G.Q4 made deregistering immediate, and registering is a 48h config change. Together
+they let a 48h change shorten a long exit window, which this ADR rules out. For example, a 31-day
+authority could be deregistered, re-registered with period 0, and upgraded after 7 days: about 9
+days instead of 32 (`docs/findings.md` #5).
+
+**Decision (A).**
+- Deregistering (`remove(AUTHORITY, [authorities])`, immediate, P1) **clears the registered flag
+  but keeps the period**.
+- Re-registering compares against the kept period, as for a registered authority:
+  - **lower** is a lowering and waits `upgradeDelay(kept period)`;
+  - **equal or higher** is a normal 48h change, and at execute it advances the AUTHORITY key epoch,
+    which cancels pending lowerings.
+- Deregistering also advances a **per-target UPGRADE key epoch**. Every upgrade item for that
+  target is keyed by it, so pending upgrades are killed **permanently**, and re-registering doesn't
+  bring them back.
+- While deregistered, every T selector on the target is rejected (fail closed, G.Q2).
+- A target that was never registered has no kept period, so its first registration is 48h.

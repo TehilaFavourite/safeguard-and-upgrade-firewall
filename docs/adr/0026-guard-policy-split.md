@@ -276,7 +276,8 @@ and one STATICCALL per use:
 - bucket arithmetic: refill, clamp and debit, computed from the stored state and `block.timestamp`
   passed in;
 - ERC-20 amount and spender decoding;
-- the upgrade-class selector table and the delay `max(7d, exitWindow + 24h)`.
+- the upgrade-class selector table and the delay `max(7d, exitWindow + 24h)`. **Superseded by
+  8.Q6 (below).**
 
 Revised estimates with lever 1:
 - Phase 7: bucket accounting in the guard ~400 (was ~700).
@@ -341,3 +342,45 @@ in `v1-spec.md`).
 
 Also measured, as a check: optimizer runs 50 gives 20,970 B and runs 1 gives 20,964 B, a saving of
 at most 82 B. It isn't a usable lever.
+
+## 8.Q6: Phase 8 placement, and the lever-1 rule (owner, 2026-12-22)
+
+- **The lever-1 rule is now: move code to GuardPolicy only where measurement shows it saves
+  bytes.** It replaces the fixed list of binding constraints above. Phase 7 showed that the list
+  could make the guard larger: moving the bucket arithmetic to the policy cost 96 B (7.Q5).
+- **Phase 8 placement (A):**
+  - T is a constant pre-filter in the guard, so calls without a T selector never reach the policy;
+  - GuardPolicy does the canonical check and decodes the implementation address, only for T
+    selectors;
+  - the delay `max(7d, wp + 24h)` is computed inline in the guard.
+- **One shared library defines T** (`src/libraries/UpgradeSelectors.sol`), and both contracts
+  compile it in. A test checks that every T selector passes the guard's pre-filter and is
+  classified by the policy (`test_UpgradeSelectors_EveryTableSelectorPrefilteredAndClassified`).
+- The policy-placement variant of the delay is measured on a scratch copy. Both numbers are
+  recorded under "Budget check: Phase 8".
+
+## Budget check: Phase 8 (2026-12-22)
+
+Measured (forge 1.8.5, 200 runs), built for real as B.Q1 requires, with 8.Q6 A placement:
+
+| Point | Guard runtime (B) | GuardPolicy (B) | Notes |
+|---|---|---|---|
+| Phase 7 final | 21,046 | 9,963 | |
+| Upgrades (P8.1-P8.9, P8.13-P8.15) | 22,820 | 12,260 | +1,774. The recalibrated projection was +2,261-3,352 |
+| With migration (P8.10, P8.11) | 23,237 | 12,260 | +417 for migration |
+| Phase 8 final | **23,204** | 12,255 | −33 B: the dead EXACT_CALL line in `_delay` was removed (it was an uncovered branch), and the stored period is read only for AUTHORITY. Policy −5 B: `decodeConfig` reuses `_isTableSelector` (Slither #46). Init 36,914 B. Factory runtime 1,838 B, init 38,865 B (10,287 B under 49,152) |
+
+**8.Q6 variant, measured on a scratch copy:** the delay `max(7d, wp + 24h)` computed in GuardPolicy
+(`_upgradeDelay` becomes a STATICCALL to `GuardPolicy.upgradeDelay(period)`) gives a guard of 23,300 B and a policy of
+12,377 B. Computing it inline is **63 B smaller** in the guard (23,237 against 23,300, both measured
+before the −33 B tidy). This is the lever-1 rule as recorded under 8.Q6: the move would cost bytes, so
+the delay stays in the guard.
+
+**B.Q1 rule 1 applies:** 23,204 B is at most 23,500 B, so Phase 8 finished normally and the
+singleton-migration item stays in v1 (ADR 0015). The margin to the 24,000 B hard gate is 796 B.
+Phases 9-13 add no guard code by the build plan (install script, invariants, fork demo, alert bot,
+docs). Any change to the guard from here on must be measured against this margin.
+
+Gas: queueing an exact call now costs about 35k more (`_pendingWords` is written for every exact call:
+one non-zero word and four zero-to-zero writes), and guard deployment costs about 530k more for the
+larger init code. Both are rare governance actions. The constraint here is bytes, not gas.

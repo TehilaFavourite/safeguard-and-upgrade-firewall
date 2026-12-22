@@ -97,6 +97,8 @@ advance the epoch of anything other than that recipient.
 | `VALUE_RECIPIENT` | `target` | value recipients (ADR 0025) |
 | `SPENDER` | `token, spender` | approval spenders (ADR 0004 amendment, Phase 7) |
 | `CAP` | `token` | outflow caps; advanced by `lowerCaps` (ADR 0012 amendment, Phase 7) |
+| `AUTHORITY` | `authority` | registry items (ADR 0025 Phase 8 amendment); advanced when a raise or a re-registration at an equal or higher period executes, and by deregistration (ADR 0011, 8.Q1) |
+| `UPGRADE` | `target` | every upgrade-class exact-call item for `target`; advanced by deregistration, so it kills pending upgrades permanently (8.Q1) |
 
 - `family` is a `KeyFamily` enum, separate from `ItemKind`. `MODULE` is a key family but not an
   item kind, so one enum for both would need a value that later kinds could reach.

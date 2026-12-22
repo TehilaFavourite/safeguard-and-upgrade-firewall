@@ -85,3 +85,14 @@ The migration item is an **exact-call item** (ADR 0026), not a separate item kin
   migration contract.
 - The ADR 0015 bindings (the migration contract's `extcodehash`, and the expected singleton and its
   `extcodehash`) travel in the item payload and are re-checked as above.
+
+## Amendment (owner, 2026-12-22; Phase 8, 8.Q2)
+
+The payload is `abi.encode(migrationContract, DelegateCall, data, bytes32 migrationCodehash,
+address singleton, bytes32 singletonCodehash)`, with `data == migrateSingleton()` (`0xf6682ab0`,
+`lib/safe-smart-account/contracts/libraries/SafeMigration.sol:71-74`). As for upgrades (ADR 0006,
+8.Q4), the migration contract's code must exist with the bound hash and must not be a 7702
+designator, both at queue time and at execute.
+
+Subject to the B.Q1 budget rule (`docs/v1-spec.md`): if the measured guard is over 23,500 B, this
+item moves to v2.

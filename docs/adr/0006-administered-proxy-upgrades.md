@@ -70,3 +70,68 @@ administered proxy is a third-party threat with higher severity.
 - The queued call binds the implementation address and the initializer calldata (they are inside
   the exact calldata). The implementation's `extcodehash` is bound in the payload and re-checked at
   execute (resolved question 2, unchanged).
+
+## Amendment (owner, 2026-12-22; Phase 8, 8.Q2-8.Q5)
+
+**8.Q2 (A): the payload shape for each class.** The EXACT_CALL payload depends on the class:
+- self-call: `abi.encode(SAFE, Call, data)`, unchanged from Phase 5;
+- upgrade class: `abi.encode(target, Call, data, bytes32 implCodehash)`, with `implCodehash == 0`
+  for T selectors that have no implementation argument;
+- migration: see ADR 0015.
+
+The call hash is still `keccak256(abi.encode(target, operation, data))` (G.Q1), now computed
+separately from the payload hash. **The initializer-calldata binding (resolved question 2) needs no
+field of its own:** the exact `data`, initializer included, is inside the call hash, so any other
+initializer is a different call with no matured item. The upgrade `data` must be canonical:
+- the exact length for fixed-argument selectors;
+- a clean address word at every address argument;
+- for `upgradeToAndCall` and `upgradeAndCall`, a standard dynamic `bytes` encoding: the offset
+  word is the head size, the length is exact, and the padding is zero.
+
+**8.Q3 (B, plus the two renounces): the upgrade-class table T.** `renounceOwnership` and
+`renounceRole` are included because both remove upgrade control irreversibly (threat model A2).
+That harms downstream users as much as a handover does, so they aren't treated as fast
+power-reducing actions. Every selector was checked with `cast sig` (cast 1.8.5):
+
+```
+$ cast sig "upgradeTo(address)"
+0x3659cfe6
+$ cast sig "upgradeToAndCall(address,bytes)"
+0x4f1ef286
+$ cast sig "upgrade(address,address)"
+0x99a88ec4
+$ cast sig "upgradeAndCall(address,address,bytes)"
+0x9623609d
+$ cast sig "changeAdmin(address)"
+0x8f283970
+$ cast sig "changeProxyAdmin(address,address)"
+0x7eff275e
+$ cast sig "transferOwnership(address)"
+0xf2fde38b
+$ cast sig "grantRole(bytes32,address)"
+0x2f2ff15d
+$ cast sig "beginDefaultAdminTransfer(address)"
+0x634e93da
+$ cast sig "renounceOwnership()"
+0x715018a6
+$ cast sig "renounceRole(bytes32,address)"
+0x36568abe
+```
+
+The implementation argument is word 0 of `upgradeTo` and `upgradeToAndCall` (UUPS, transparent and
+beacon) and word 1 of `upgrade` and `upgradeAndCall` (ProxyAdmin). The other nine selectors have no
+implementation, so their binding word is 0.
+
+**8.Q4 (A): the implementation must exist at queue time and again at execute.** At both points:
+- `extcodehash(impl)` must equal the bound `implCodehash`;
+- the code must be non-empty;
+- the code must not be an EIP-7702 delegation designator (prefix `0xef0100`), because then the
+  bound hash would cover the 23-byte designator, not the behaviour.
+
+Requiring it at queue time means the code reviewed during the delay is the code that runs.
+**Scope of A13:** A13 says "no allowlist decision depends on the target's code" (ADR 0025). It
+covers allowlist decisions about call targets only. Pinning an implementation is deliberately
+code-based and is not an allowlist decision.
+
+**8.Q5 (A): the registry kind.** It is `AUTHORITY` (ADR 0025 Phase 8 amendment). An ALLOW_ENTRY
+for a T selector reverts `SelectorReserved`, so an allowlist entry can never stand for an upgrade.

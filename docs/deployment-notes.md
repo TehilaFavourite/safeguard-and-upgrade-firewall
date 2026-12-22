@@ -61,4 +61,4 @@ fork before the batch is built. Tokens that revert are revoked with `approve(spe
 - The install transaction gets no post-check from our guard. `execTransaction` caches
   `guard == address(0)` at `Safe.sol:149` before the `setGuard` call executes (see ADR 0001).
 - Later singleton upgrades go through the timelocked singleton-migration item (ADR 0015), with no
-  guard removal. That ADR is still Proposed.
+  guard removal (Accepted, built in Phase 8).

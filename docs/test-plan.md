@@ -305,7 +305,7 @@ that make ordinary calls add value recipients and entries in `setUp`, through th
 | A10 | Keys are `keccak256(abi.encode(family, fields...))` for every family; families never collide | ADR 0023 D6 amendment (6.Q7) | `Keys.t.sol`: `test_Keys_EscapeAndGuardian`, `test_Keys_ExactCallAndModule`, `test_Keys_EntryAndRecipient`, `test_Keys_RecipientRemovalLeavesOtherFamilies` |
 | A11 | R1 and R2 unchanged: escape and cancellation need no entries and never reach step 5 | ADR 0014; GP2, GP3 | `test_Allowlist_EscapeAndCancellationNeedNoEntries`; GP2 and GP3 tests |
 | A12 | `to == GUARD` rule unchanged; the closed list adds `remove` | ADR 0018 amendment | `GuardCall.t.sol`: closed list of six; `test_GuardCall_RemovePassesStep7` |
-| A13 | No allowlist decision depends on the target's code, code size or code hash (EIP-7702) | ADR 0025 amendment; threat model | `test_Allowlist_Eip7702DelegationChangesNothing` (`vm.etch` of `0xef0100 ‖ delegate`) |
+| A13 | No allowlist decision depends on the target's code, code size or code hash (EIP-7702) | ADR 0025 amendment; threat model | `test_Allowlist_Eip7702DelegationChangesNothing` (`vm.etch` of `0xef0100 ‖ delegate`). Scope: allowlist target decisions only. Pinning an implementation (P8.13) is deliberately code-based (8.Q4) |
 | A14 | Entries authorise only `Call`; a DelegateCall to a listed target is rejected | ADR 0025 amendment; ADR 0003 | `test_Allowlist_DelegateCallToListedTargetRejected`, `test_Allowlist_ModuleDelegateCallToListedTargetRejected` |
 
 **Phase 6 red check (forge 1.8.5, 2026-12-22).** Against the stubs, the unit variant ran 416 tests:
@@ -425,15 +425,81 @@ change was reverted. All 17 are caught.
 
 ## Phase 8: proxy upgrades and singleton migration
 
+Invariants from G.Q1-G.Q5 (ADR 0026), ADR 0006, ADR 0011 and ADR 0015, as amended. 8.Q1-8.Q5 are resolved (`docs/v1-spec.md`). Terms:
+- **T** is the upgrade-class selector table (8.Q3): `upgradeTo`, `upgradeToAndCall`, `upgrade`,
+  `upgradeAndCall`, `changeAdmin`, `changeProxyAdmin`, `transferOwnership`, `grantRole`,
+  `beginDefaultAdminTransfer`, `renounceOwnership`, `renounceRole`;
+- an **authority** is a target registered with a withdrawal period `wp` (AUTHORITY kind);
+- **upgradeDelay(wp)** is `max(7 days, wp + 24 hours)`.
+
+Tests are in `test/unit/ProxyUpgrade.t.sol` and `test/unit/Migration.t.sol` (both variants) unless
+another file is named.
+
 | ID | Requirement | Source | Tests |
 |---|---|---|---|
-| P1 | Upgrade-class calls only as matured items | spec pipeline 6; ADR 0006 | `test_ProxyUpgrade_<Kind>_RevertsWithoutItem` and `_SucceedsWithMaturedItem`, for `UpgradeTo`, `UpgradeToAndCall`, `ProxyAdminUpgrade`, `ProxyAdminUpgradeAndCall`, `BeaconUpgradeTo`, `ChangeAdmin`, `TransferOwnership`, `GrantAdminRole`, `GrantUpgraderRole` |
-| P2 | Binding re-checked at execute | ADR 0006 | `test_ProxyUpgrade_ImplAddressMismatchReverts`, `test_ProxyUpgrade_ImplCodehashChangedReverts` (metamorphic mock), `test_ProxyUpgrade_InitCalldataMismatchReverts` |
-| P3 | Delay = max(7d, withdrawal period + 24h) | ADR 0011 | `testFuzz_ProxyUpgrade_DelayIsMaxOf7dAndWithdrawalPlus24h` |
-| P4 | Withdrawal period rules | ADR 0011 | `test_WithdrawalPeriod_RaiseIs48h`, `test_WithdrawalPeriod_LowerWaitsCurrentUpgradeDelay`, `test_WithdrawalPeriod_RaiseCancelsPendingLowering` |
-| P5 | Public event for queued upgrades | ADR 0006 | `test_Events_ProxyUpgradeQueued` |
-| P7 | Only an executed migration item can write `_expectedSingleton` | ADR 0015, ADR 0020 decision 6 | `test_ExpectedSingleton_OnlyExecutedMigrationItemWrites` (no other code path changes it, through a storage-diff check on every config and hook path), `invariant_ExpectedSingletonChangesOnlyViaMigration` (Phase 10) |
-| P6 | Singleton migration item, bound per item | ADR 0015 | `test_Migration_SucceedsAfter72hWithBoundSingleton`, `test_Migration_BeforeDelayReverts`, `test_Migration_UnboundMigrationContractReverts`, `test_Migration_MigrationContractCodehashChangedReverts`, `test_Migration_CalldataMismatchReverts`, `test_Migration_ResultingSingletonMismatchReverts`, `test_Migration_SingletonCodehashChangedReverts`, `test_Migration_RevertsIfGuardSlotsChanged`, `test_Migration_WithFallbackHandlerSelectorReverts`, `test_Migration_InsideBatchReverts` |
+| P8.1 | A T selector on a registered authority runs **only** as a matured EXACT_CALL item for the exact `(target, Call, data)`: signed path, top level, `value == 0`. Without a matured item it reverts `CallNotQueued`. The item is consumed on success only | ADR 0006 amendment (G.Q2); ADR 0023 S.Q1 amendment; ADR 0024 5.1 | `test_ProxyUpgrade_EachTableSelectorRevertsWithoutItem` and `test_ProxyUpgrade_EachTableSelectorSucceedsWithMaturedItem` (table-driven over all 11 T selectors); `test_ProxyUpgrade_BeforeDelayReverts`; `test_ProxyUpgrade_ItemConsumedOnSuccessOnly`; `test_ProxyUpgrade_InBatchRejected`; `test_ProxyUpgrade_ModulePathRejected`; `test_ProxyUpgrade_WithValueRejected` |
+| P8.2 | A T selector on an **unregistered** target is rejected, even if allowlisted (fail closed). An ALLOW_ENTRY never makes a T selector immediate | G.Q2 | `test_ProxyUpgrade_UnregisteredTargetRejectedEvenIfAllowlisted`, `testFuzz_ProxyUpgrade_TableSelectorOnUnregisteredRejected`, `test_ProxyUpgrade_DeregisteredTargetRejected`, `test_ProxyUpgrade_TableSelectorOnSafeNotTimelocked`; `test_Config_TableSelectorEntryRejected` (`SelectorReserved`) |
+| P8.3 | Every `grantRole(role, account)` on a registered authority is upgrade-class, for any `role` | G.Q3 | `testFuzz_ProxyUpgrade_AnyGrantRoleIsUpgradeClass` |
+| P8.4 | Queueing an upgrade needs the target registered. ETA = queuedAt + upgradeDelay(wp at queue). The item records `queuedAt` | ADR 0011; G.Q4 | `testFuzz_ProxyUpgrade_DelayIsMaxOf7dAndWithdrawalPlus24h`, `test_ProxyUpgrade_QueueOnUnregisteredRejected`, `test_ProxyUpgrade_ItemRecordsQueuedAt`; T is one shared library: `test_UpgradeSelectors_EveryTableSelectorPrefilteredAndClassified`, `test_UpgradeSelectors_MatchSignatures`, `testFuzz_UpgradeSelectors_OtherSelectorsNotUpgradeClass` (`UpgradeSelectors.t.sol`, 8.Q6) |
+| P8.5 | Execute needs `now >= max(eta, queuedAt + upgradeDelay(wp now))` **and** the target still registered. Raising `wp` after queueing extends the wait without a re-queue. Deregistering kills pending upgrades. Expiry stays `eta + 14 days` | G.Q4 (ADR 0011 amendment) | `test_ProxyUpgrade_RaisedPeriodExtendsPendingUpgrade`, `test_ProxyUpgrade_AtExtendedBoundaryMinusOneReverts`, `test_ProxyUpgrade_DeregisteredTargetKillsPendingUpgrade`, `test_ProxyUpgrade_ExtendedPastExpiryIsDead` |
+| P8.6 | Binding: the exact calldata binds the implementation address and the initializer calldata. The implementation's `extcodehash` is bound in the payload and re-checked at execute (pre-check) | ADR 0006 resolved q2 and amendment | `test_ProxyUpgrade_ImplAddressMismatchReverts`, `test_ProxyUpgrade_ImplCodehashChangedReverts` (`vm.etch` stands in for a metamorphic redeploy. Since Cancun (EIP-6780), SELFDESTRUCT clears code only in its creating transaction, so code present at queue can't be swapped on mainnet; the execute-time check is defence in depth), `test_ProxyUpgrade_InitCalldataMismatchReverts` (the initializer is bound because the exact data is in the call hash, 8.Q2) |
+| P8.7 | Withdrawal period: registering is 48h. Raising is 48h and at execute advances the AUTHORITY key epoch, cancelling pending lowerings. Lowering waits upgradeDelay(current wp). Deregistering is immediate (P1) | ADR 0011 | `test_WithdrawalPeriod_RegisterIs48h`, `test_WithdrawalPeriod_RaiseIs48h`, `test_WithdrawalPeriod_LowerWaitsCurrentUpgradeDelay`, `test_WithdrawalPeriod_RaiseCancelsPendingLowering`, `test_Deregister_IsImmediate` |
+| P8.8 | A queued upgrade emits `Queued` with the full payload: target, data and binding, decodable from events alone | ADR 0006 | `test_Events_ProxyUpgradeQueued` |
+| P8.9 | Payloads are canonical per class: self-calls are unchanged, upgrades are `(target, Call, data, implCodehash)` with 0 for selectors with no implementation, and migration is `(target, DelegateCall, data, migCodehash, singleton, singletonCodehash)`. The data is canonical: exact length for fixed arguments, clean address words, and standard dynamic `bytes` for `*AndCall`. The call hash stays `keccak256(abi.encode(target, operation, data))` | G.Q1, G.Q5; 8.Q2 | `testFuzz_UpgradePayload_NonCanonicalRejected`, `test_UpgradePayload_DirtyImplWordRejected`, `test_UpgradePayload_NonZeroBindingForNoImplSelectorRejected`, `testFuzz_UpgradeData_AndCallNonCanonicalBytesRejected`, `test_UpgradeData_WrongFixedLengthRejected`, `testFuzz_MigrationPayload_NonCanonicalRejected`, `test_UpgradePayload_ZeroImplRejected`, `test_UpgradePayload_WrongHeadShapeRejected`; self-call shape unchanged: `testFuzz_ExactPayload_CanonicalAccepted` and `test_ExactPayload_SelfCallWithUpgradeHeadRejected` (`GenericQueue.t.sol`) |
+| P8.10 | Only an executed migration item can write `_expectedSingleton`. If migration moves to v2 (B.Q1), **nothing** can write it after install | ADR 0015; ADR 0020 decision 6 | `test_ExpectedSingleton_OnlyExecutedMigrationItemWrites` (a storage-diff check on every config and hook path), or `test_ExpectedSingleton_NeverWrittenAfterInstall` if migration moves to v2; `invariant_ExpectedSingletonChangesOnlyViaMigration` (Phase 10) |
+| P8.11 | Migration item (if kept): exactly one top-level DelegateCall to the bound migration contract with data `migrateSingleton()` (`lib/safe-smart-account/contracts/libraries/SafeMigration.sol:71-74`); bound migration-contract codehash, expected singleton and its codehash; 72h; the post-check accepts a slot 0 change only to the bound singleton, whose codehash is re-checked, and only if both guard slots still point at this guard | ADR 0015 and its amendment | `test_Migration_SucceedsAfter72hWithBoundSingleton`, `test_Migration_BeforeDelayReverts`, `test_Migration_UnboundMigrationContractReverts`, `test_Migration_MigrationContractCodehashChangedReverts`, `test_Migration_CalldataMismatchReverts`, `test_Migration_ResultingSingletonMismatchReverts`, `test_Migration_SingletonCodehashChangedReverts`, `test_Migration_RevertsIfGuardSlotsChanged`, `test_Migration_RevertsIfModuleGuardNotThisGuard`, `test_Migration_WithFallbackHandlerSelectorReverts`, `test_Migration_InsideBatchReverts`, `test_Migration_ModulePathRejected` |
+| P8.13 | The implementation (and the migration contract) must have non-empty code whose `extcodehash` equals the bound hash, and that code must not be an EIP-7702 designator (`0xef0100` prefix). Checked at queue time **and** at execute | 8.Q4 (ADR 0006 amendment) | `test_ProxyUpgrade_QueueWithUndeployedImplRejected`, `test_ProxyUpgrade_QueueWithEmptyCodeHashRejected`, `test_ProxyUpgrade_QueueWithWrongHashRejected`, `test_ProxyUpgrade_QueueWith7702ImplRejected`, `test_ProxyUpgrade_ExecuteAfterImplBecomes7702Rejected` (etched after queueing), `test_Migration_QueueWithUndeployedContractRejected`, `test_Migration_QueueWithUndeployedSingletonRejected` |
+| P8.14 | Deregister and re-register: deregistering keeps the period; re-registering lower waits `upgradeDelay(kept)`, while equal or higher is a 48h raise; deregistering advances the UPGRADE epoch, so pending upgrades never come back; T selectors on a deregistered target are rejected | 8.Q1 (ADR 0011 amendment; findings #5) | `test_Deregister_ThenReregisterLowerWaitsOldUpgradeDelay`, `test_Deregister_ThenReregisterHigherIs48h`, `test_Deregister_ReregisterDoesNotRevivePendingUpgrade`, `test_Deregister_KeepsPeriod`, `test_Remove_AuthorityArrayDeregistersAll` |
+| P8.15 | AUTHORITY payload: canonical `(authority, withdrawalPeriod)`, the forbidden targets rejected, and a period over 365 days reverts `PeriodTooLarge` | 8.Q5 (ADR 0025 amendment) | `testFuzz_AuthorityPayload_NonCanonicalRejected`, `test_Config_ForbiddenAuthoritiesRejected`, `test_Config_PeriodTooLargeRejected`, `test_Config_Period365DaysAccepted` |
+| P8.12 | Phase 5-7 behaviour is unchanged: I5.1-I5.17, A1-A14 and O1-O18 pass, and a self-call payload keeps its shape | G.Q5 | the existing suites, unchanged |
+
+### Phase 8 red check and mutation check (2026-12-22, forge 1.8.5)
+
+**Red check** (on the Phase 7 code with the Phase 8 interface, errors and stubs): 519 passed, 18
+failed.
+- `ProxyUpgradeUnit` failed in `setUp` (`KindNotQueueable(7)`: AUTHORITY wasn't queueable), so the
+  whole suite was red.
+- `Migration`: 15 of 16 failed. `testFuzz_MigrationPayload_NonCanonicalRejected` passed vacuously.
+  It is mutation-checked below (M8.31, M8.34).
+- `test_UpgradeSelectors_MatchSignatures` and `testFuzz_UpgradeSelectors_OtherSelectorsNotUpgradeClass`
+  passed correctly: the library is real code at the red check.
+- Every earlier suite passed.
+
+**Mutation check.** Each mutant was applied alone on a scratch copy, the unit variant was run, and
+the change was reverted. All 35 are caught.
+
+| # | Mutant | Caught by |
+|---|---|---|
+| M8.1 | T pre-filter removed | 22 tests (`EachTableSelectorRevertsWithoutItem`, ...) |
+| M8.2 | registration check removed | 6 P8.2/P8.4/P8.5 tests |
+| M8.3-M8.5 | path, batch or value check removed | `ModulePathRejected`, `InBatchRejected`, `WithValueRejected` |
+| M8.6 | `readyAt` check removed | `AtExtendedBoundaryMinusOneReverts`, `RaisedPeriodExtendsPendingUpgrade` |
+| M8.7 | bound code not checked at queue | 5 `QueueWith*Rejected` tests |
+| M8.8 | bound code not checked at execute | `ImplCodehashChangedReverts`, `ExecuteAfterImplBecomes7702Rejected` |
+| M8.9 | 7702 check removed | `QueueWith7702ImplRejected` |
+| M8.10 | deregistration doesn't advance the UPGRADE epoch | `ReregisterDoesNotRevivePendingUpgrade` |
+| M8.11 | deregistration deletes the period | 3 P8.14 tests |
+| M8.12 | a raise doesn't advance the AUTHORITY epoch | `RaiseCancelsPendingLowering` |
+| M8.13 | a lowering waits 48h | `LowerWaitsCurrentUpgradeDelay`, `ThenReregisterLowerWaitsOldUpgradeDelay` |
+| M8.14-M8.18 | migration: singleton not compared, singleton code not re-checked, module-guard check removed, `_expectedSingleton` not written, migration-contract code not checked at execute | the matching `test_Migration_*` and `test_ExpectedSingleton_*` tests |
+| M8.19-M8.20 | queue delay ignores the period; delay without the 24h margin | `DelayIsMaxOf7dAndWithdrawalPlus24h`, and 1-4 more |
+| M8.21-M8.26 | binding-zero rule, exact length, clean address words, zero impl, `*AndCall` offset and padding | `NonZeroBindingForNoImplSelectorRejected`, `WrongFixedLengthRejected`, `DirtyImplWordRejected`, `ZeroImplRejected`, `AndCallNonCanonicalBytesRejected` |
+| M8.27-M8.28 | `PeriodTooLarge`, `SelectorReserved` for T removed | `PeriodTooLargeRejected`, `TableSelectorEntryRejected` |
+| M8.29-M8.31 | per-class head checks (upgrade, self-call, migration) removed | `WrongHeadShapeRejected`, `SelfCallWithUpgradeHeadRejected`, `testFuzz_MigrationPayload_NonCanonicalRejected` |
+| M8.32 | the UPGRADE class accepts the Safe as target | `test_ProxyUpgrade_TableSelectorOnSafeNotTimelocked`. **Survived until this test was added**: the guard still failed closed (the Safe is a forbidden authority, so the queue reverted `UpgradeTargetNotRegistered`), but nothing pinned the policy's own rejection |
+| M8.33 | authority forbidden-target check removed | `ForbiddenAuthoritiesRejected` |
+| M8.34 | payload padding check removed (generic) | both property fuzzers `testFuzz_UpgradePayload_NonCanonicalRejected` and `testFuzz_MigrationPayload_NonCanonicalRejected`, and 2 more. So neither fuzzer is vacuous |
+| M8.35 | payload clean-target check removed (generic) | `testFuzz_ExactPayload_DirtyTargetWordRejected` |
+
+**Assertions whose meaning changed in Phase 8** (G.Q5 rule: none weakened):
+- `testFuzz_ExactPayload_CanonicalAccepted` reads the 4-value `decodeExactCall` return. It now also
+  asserts the SELF_CALL class and that `words[0]` is the payload hash.
+- The per-kind upgrade tests named in the first draft of P8.1 are table-driven
+  (`EachTableSelector*` over all 11 selectors); P8.6 uses `vm.etch` instead of a metamorphic mock.
+- Tests added beyond the draft rows: `test_ProxyUpgrade_QueueWithEmptyCodeHashRejected`,
+  `test_Migration_RevertsIfModuleGuardNotThisGuard`, `test_Migration_QueueWithUndeployedSingletonRejected`,
+  `test_ExactPayload_SelfCallWithUpgradeHeadRejected` (the one uncovered GuardPolicy branch),
+  `test_ProxyUpgrade_TableSelectorOnSafeNotTimelocked` (M8.32).
 
 ## Phase 9: install
 

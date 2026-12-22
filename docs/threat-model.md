@@ -105,6 +105,23 @@ Signers see a harmless transaction but sign attacker-chosen calldata.
 - A queued upgrade binds the implementation address, its `extcodehash` and the hash of the
   initializer calldata, all re-checked at execute. The delay is at least the proxy's withdrawal
   period, and there is no emergency path (ADR 0006).
+- As built (Phase 8, ADR 0006 and 0011 amendments):
+  - a table-T selector on a registered authority runs only as a matured item for the exact calldata,
+    top-level, on the signed path and with no value;
+  - on an unregistered or deregistered target it is rejected, even if allowlisted;
+  - the wait is `max(7 days, wp + 24h)`, re-evaluated at execute with the current period, so
+    raising the period extends pending upgrades and deregistering kills them for good;
+  - the implementation must have code with the bound hash at queue and at execute, and must not be
+    an EIP-7702 designator (8.Q4);
+  - lowering a period waits the upgrade delay of the old period, also across a deregistration
+    (findings #5).
+- **Residual risks:**
+  - The firewall knows only the 11 selectors of table T (8.Q3). An authority that changes its code
+    or its admin through another function (a diamond cut, a custom admin setter) isn't covered
+    unless that call is left off the allowlist, which keeps it denied by default.
+  - The registered withdrawal period is what the owners declare. If it is shorter than the proxy's
+    real exit window, users get less notice than the protocol promises.
+  - The delay protects only if someone watches it (§6).
 - During the delay, the **guardian** cancels (ADR 0008), alerted by the alert bot.
 - A timelock with nobody watching is only a delay (see §6).
 
