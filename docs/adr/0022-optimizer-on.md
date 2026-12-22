@@ -115,6 +115,38 @@ under EIP-170. Gas per transaction is cents either way.
 
   Any future forge change repeats this check: the hashes must match, or the change is a compiler
   change and needs the known-bugs check above.
+- **The check strips solc metadata (owner, 2026-12-22).** The table above hashed the raw bytecode,
+  so the relicense (`f86434b`) broke it with no change to the code: the SPDX headers are in the
+  source, the source hash is in the metadata, and the metadata is in the bytecode.
+  `script/bytecode-hashes.sh` now hashes init code and runtime code with **every** solc CBOR metadata
+  blob removed. A blob is removed only if it matches solc's 53-byte layout exactly
+  (`a2 64 'ipfs' 58 22 <34-byte multihash> 64 'solc' 43 <3-byte version> 00 33`), and the script
+  fails if it finds none. Every match is removed, not only the trailing one: `GuardFactory` embeds
+  the `SafeFirewallGuard` creation code for `new`, and with it the guard's metadata blob, so the
+  factory carries two. Checked with a throwaway comment added to `SafeFirewallGuard.sol`: the raw
+  factory init-code hash changed, all four stripped hashes did not. What the stripped hash does
+  not cover is exactly the metadata: the solc version inside it is checked by the compiler pin, not
+  by this table.
+
+  New baseline, forge 1.8.5, at `f86434b`, metadata stripped (this replaces the table above):
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0x3e2f0c2fc25d7c8e830d6e2df4e5d728f144114262a1690ebe95a09f2bd0dd16` | `0x2b2c249b5463f39b6df538aa0de6d765d25feacbd2c13027f4a4936de86d5063` | 1 |
+  | `GuardFactory` | `0x8d14cde235e6187467cf4d26516712a2972792bfe2f39f631cf08814ece9cfaa` | `0x93e5c6319d8ad5ea7f29c7f5d71066bee393f400bf6c4be92ced5a22b661bd14` | 2 |
+
+  The attribution comment added to `src/interfaces/ISafeGuards.sol` afterwards left all four
+  stripped hashes unchanged. It moved five gas snapshot entries by ±12 gas (metadata bytes, as in
+  `f86434b`), and the snapshot was regenerated.
+- **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
+  reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
+  with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165
+  proof passed (`paths: 2, bounds: []`). The unit variant, the gates and the bytecode-hash check
+  were not run on 1.9.0. Moving to 1.9.0 is a deliberate change that needs its own ADR entry and
+  this full check.
+- **Re-run on 1.8.5 at `f86434b` (2026-12-22):** unit 225/225 and fork 188/188 (both `-j 1`, 0
+  skipped), coverage 100% (completeness gate ok), fmt clean, opcode, seam and size gates ok, gas
+  snapshot check ok, Slither 21 findings (all triaged), Halmos ERC-165 proof PASS.
 - **Every gate re-run on 1.8.5:** unit 219/219, fork 188/188, coverage 100% (completeness gate ok),
   fmt clean, opcode, seam and size gates ok, Slither 21 findings (all triaged).
 - **Measured gas changed, the code didn't.** Each top-level test call now includes intrinsic gas,
