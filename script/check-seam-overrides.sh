@@ -6,7 +6,7 @@ set -euo pipefail
 SRC_DIR="${1:-src}"
 status=0
 
-for seam in _checkOperation _compareProtectedState; do
+for seam in _checkCall _compareProtectedState; do
     # Count definitions across src/ (signatures may span several lines, so match on the name).
     # `|| true`: no match is a result to report, not a reason for `set -e` to abort silently.
     defs=$({ grep -rhoE "function[[:space:]]+${seam}[[:space:]]*\(" "${SRC_DIR}" || true; } | wc -l | tr -d ' ')

@@ -44,17 +44,22 @@ library SafeSlots {
         return abi.decode(ISafe(payable(safe)).getStorageAt(uint256(slot), ONE_WORD), (bytes32));
     }
 
-    /// @notice `keccak256(abi.encode(modules))` of the full module list.
+    /// @notice The full module list, in the Safe's order.
     /// @dev Reads at most MAX_MODULES + 1 entries, which bounds the Safe's loop (ModuleManager.sol:212).
     ///      - MAX_MODULES + 1 entries returned: over the limit, or a cycle → `TooManyModules`.
     ///      - Fewer entries but `next` isn't the sentinel: the list ended at address(0)
     ///        (ModuleManager.sol:226-227) → `ModuleListNotTerminated`.
-    function modulesHash(address safe) internal view returns (bytes32) {
-        (address[] memory list, address next) =
-            ISafe(payable(safe)).getModulesPaginated(SENTINEL_MODULES, MAX_MODULES + 1);
+    function modules(address safe) internal view returns (address[] memory list) {
+        address next;
+        (list, next) = ISafe(payable(safe)).getModulesPaginated(SENTINEL_MODULES, MAX_MODULES + 1);
         if (list.length > MAX_MODULES) revert ISafeFirewallGuard.TooManyModules(MAX_MODULES);
         if (next != SENTINEL_MODULES) revert ISafeFirewallGuard.ModuleListNotTerminated(next);
-        return keccak256(abi.encode(list));
+    }
+
+    /// @notice `keccak256(abi.encode(modules))` of the full module list, and its length.
+    function modulesHashAndCount(address safe) internal view returns (bytes32 hash, uint256 count) {
+        address[] memory list = modules(safe);
+        return (keccak256(abi.encode(list)), list.length);
     }
 
     /// @notice `keccak256(abi.encode(owners))` of the owner list. An unterminated list makes the Safe's

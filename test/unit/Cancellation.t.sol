@@ -9,7 +9,7 @@ import {FirewallTestBase} from "../base/FirewallTestBase.sol";
 import {LocalSafe} from "../base/LocalSafe.t.sol";
 import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
 import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol";
-import {PolicyAlwaysRevertsGuard} from "../harness/SeamGuards.sol";
+import {PolicyAlwaysRevertsGuard, PostCheckOnlyGuard} from "../harness/SeamGuards.sol";
 import {SequenceExecutor} from "../mocks/SequenceExecutor.sol";
 
 /// @notice I2.4 and D2: the exact cancellation (threat model R2) always passes, uses up the nonce,
@@ -45,6 +45,20 @@ abstract contract CancellationTest is FirewallTestBase {
         safe.execTransaction(
             target, 0, "", Enum.Operation.DelegateCall, 0, 0, 0, address(0), payable(address(0)), blockedSigs
         );
+    }
+}
+
+/// @notice D2 isolated on the post-check. Moved here in Phase 5: the real guard now rejects the second
+///         execution's self-call at the pre-check (I5.1), so only a guard without the `_checkCall` seam
+///         lets it reach the post-check, where a leaked R2 marker would show.
+abstract contract CancellationPostOnlyTest is FirewallTestBase {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        virtual
+        override
+        returns (SafeFirewallGuardHarness)
+    {
+        return new PostCheckOnlyGuard(config);
     }
 
     /// @dev D2: the marker exists only for the cancellation's own execution. A protected change in the
@@ -130,5 +144,26 @@ contract CancellationHostileGuardForkTest is CancellationHostileGuardTest, Featu
         returns (SafeFirewallGuardHarness)
     {
         return CancellationHostileGuardTest._newGuard(config);
+    }
+}
+
+contract CancellationPostOnlyUnitTest is CancellationPostOnlyTest, LocalSafe {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        override(CancellationPostOnlyTest, FirewallTestBase)
+        returns (SafeFirewallGuardHarness)
+    {
+        return CancellationPostOnlyTest._newGuard(config);
+    }
+}
+
+/// forge-config: default.fuzz.runs = 64
+contract CancellationPostOnlyForkTest is CancellationPostOnlyTest, FeatureForkSafe {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        override(CancellationPostOnlyTest, FirewallTestBase)
+        returns (SafeFirewallGuardHarness)
+    {
+        return CancellationPostOnlyTest._newGuard(config);
     }
 }

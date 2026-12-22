@@ -16,19 +16,21 @@ import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
 ///         BatchPolicy.t.sol, module calls below. I1.11: anything else passes until the allowlist
 ///         (scaffolding only).
 abstract contract GuardCallTest is FirewallTestBase {
-    /// @dev The closed list (I4.19, ADR 0023): the only guard selectors a signed Safe call may target.
-    function _permitted() internal pure returns (bytes4[5] memory) {
+    /// @dev The closed list (I4.19, ADR 0023; `queueSelfCall` added by ADR 0024, I5.3): the only guard
+    ///      selectors a signed Safe call may target.
+    function _permitted() internal pure returns (bytes4[6] memory) {
         return [
             ISafeFirewallGuard.queueEscape.selector,
             ISafeFirewallGuard.cancelEscape.selector,
             ISafeFirewallGuard.queueGuardianChange.selector,
             ISafeFirewallGuard.executeGuardianChange.selector,
-            ISafeFirewallGuard.cancel.selector
+            ISafeFirewallGuard.cancel.selector,
+            ISafeFirewallGuard.queueSelfCall.selector
         ];
     }
 
     function _isPermitted(bytes4 sel) internal pure returns (bool) {
-        bytes4[5] memory p = _permitted();
+        bytes4[6] memory p = _permitted();
         for (uint256 i = 0; i < p.length; i++) {
             if (p[i] == sel) return true;
         }
@@ -115,9 +117,20 @@ abstract contract GuardCallTest is FirewallTestBase {
         );
     }
 
+    /// @dev I5.3: `queueSelfCall` passes step 7; its own canonical-encoding check (I5.16) runs next.
+    function test_GuardCall_QueueSelfCallPassesStep7() public {
+        _execSignedExpectRevert(
+            address(guard),
+            0,
+            abi.encodeCall(ISafeFirewallGuard.queueSelfCall, (hex"01")),
+            Enum.Operation.Call,
+            abi.encodeWithSelector(ISafeFirewallGuard.SelfCallNotTimelocked.selector, bytes4(hex"01"))
+        );
+    }
+
     /// @dev On the module path, even permitted selectors are rejected (ADR 0014).
     function test_GuardCall_ModulePathRejectsPermittedSelectors() public {
-        bytes4[5] memory p = _permitted();
+        bytes4[6] memory p = _permitted();
         for (uint256 i = 0; i < p.length; i++) {
             vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.GuardCallRejected.selector, p[i]));
             module.exec(safe, address(guard), 0, abi.encodePacked(p[i], bytes32(0)), Enum.Operation.Call);

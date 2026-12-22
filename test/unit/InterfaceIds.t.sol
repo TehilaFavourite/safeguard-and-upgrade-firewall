@@ -7,6 +7,7 @@ import {ITransactionGuard as SafeTransactionGuard} from "safe-smart-account/cont
 import {IModuleGuard as SafeModuleGuard} from "safe-smart-account/contracts/base/ModuleManager.sol";
 import {IERC165 as SafeERC165} from "safe-smart-account/contracts/interfaces/IERC165.sol";
 import {IGuardManager as SafeGuardManager} from "safe-smart-account/contracts/interfaces/IGuardManager.sol";
+import {IFallbackManager as SafeFallbackManager} from "safe-smart-account/contracts/interfaces/IFallbackManager.sol";
 import {IModuleManager as SafeModuleManager} from "safe-smart-account/contracts/interfaces/IModuleManager.sol";
 import {IOwnerManager as SafeOwnerManager} from "safe-smart-account/contracts/interfaces/IOwnerManager.sol";
 import {
@@ -50,6 +51,17 @@ contract InterfaceIdsTest is Test {
         assertEq(ISafe.getThreshold.selector, SafeOwnerManager.getThreshold.selector);
         assertEq(ISafe.setGuard.selector, SafeGuardManager.setGuard.selector);
         assertEq(ISafe.setModuleGuard.selector, SafeModuleManager.setModuleGuard.selector);
+    }
+
+    /// @dev The self-call selectors ADR 0016 classifies (ADR 0024).
+    function test_InterfaceIds_SelfCallSelectorsMatchSafe() public pure {
+        assertEq(ISafe.enableModule.selector, SafeModuleManager.enableModule.selector);
+        assertEq(ISafe.disableModule.selector, SafeModuleManager.disableModule.selector);
+        assertEq(ISafe.setFallbackHandler.selector, SafeFallbackManager.setFallbackHandler.selector);
+        assertEq(ISafe.addOwnerWithThreshold.selector, SafeOwnerManager.addOwnerWithThreshold.selector);
+        assertEq(ISafe.removeOwner.selector, SafeOwnerManager.removeOwner.selector);
+        assertEq(ISafe.swapOwner.selector, SafeOwnerManager.swapOwner.selector);
+        assertEq(ISafe.changeThreshold.selector, SafeOwnerManager.changeThreshold.selector);
     }
 
     function test_InterfaceIds_OperationValuesMatchSafe() public pure {

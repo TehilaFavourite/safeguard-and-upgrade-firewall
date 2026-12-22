@@ -12,7 +12,7 @@ import {TimelockTestBase} from "../base/TimelockTestBase.sol";
 import {LocalSafe} from "../base/LocalSafe.t.sol";
 import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
 import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol";
-import {PolicyAlwaysRevertsGuard} from "../harness/SeamGuards.sol";
+import {PolicyAlwaysRevertsGuard, PostCheckOnlyGuard} from "../harness/SeamGuards.sol";
 import {MutableBindingGuard, SafeRefusingGuard} from "../mocks/StateMutators.sol";
 import {SequenceExecutor} from "../mocks/SequenceExecutor.sol";
 import {BatchEncoding} from "../helpers/BatchEncoding.sol";
@@ -102,7 +102,7 @@ abstract contract EscapePathTest is TimelockTestBase {
     }
 
     /// @dev D4: marking an escape item expired frees its target. A setModuleGuard(x) with no pending
-    ///      item is not an escape, so it takes the normal pipeline and the post-check rejects it.
+    ///      item is not an escape; flipped in Phase 5, the pre-check rejects it (I5.8).
     function test_Escape_MarkExpiredClearsPendingTarget() public {
         bytes32 id = _queueNext();
         vm.warp(guard.getItem(id).expiresAt);
@@ -113,7 +113,9 @@ abstract contract EscapePathTest is TimelockTestBase {
             0,
             _setModuleGuardData(address(next)),
             Enum.Operation.Call,
-            _changed(ISafeFirewallGuard.ProtectedField.MODULE_GUARD, _b32(address(guard)), _b32(address(next)))
+            abi.encodeWithSelector(
+                ISafeFirewallGuard.SelfCallNotAllowed.selector, IModuleManager.setModuleGuard.selector
+            )
         );
         bytes32 again = _queueNext();
         assertEq(guard.pendingEscape(address(next)), again);
@@ -148,29 +150,25 @@ abstract contract EscapePathTest is TimelockTestBase {
     }
 
     /// @dev R1 accepts one encoding only: an address argument with dirty high bits is not an escape,
-    ///      even when its low 160 bits name a matured target. What the Safe then does depends on its
-    ///      ABI decoder. The canonical v1.5.0 singleton (solc 0.7.6, ABI coder v1; hardhat.config.ts:53)
-    ///      truncates the argument and sets the module guard, so the post-check rejects it (fork
-    ///      variant). The local build (solc 0.8.28, ABI coder v2) rejects the word and Safe.sol:184-190
-    ///      bubbles the empty revert up (unit variant). Without the clean-bits check in R1, the fork
-    ///      variant would install the guard on the fast path.
-    function test_Escape_DirtyAddressArgumentGetsNoFastPath() public {
+    ///      even when its low 160 bits name a matured target. Flipped in Phase 5 (was
+    ///      test_Escape_DirtyAddressArgumentGetsNoFastPath): the pre-check now rejects it in both variants
+    ///      (I5.8), before the Safe's ABI decoder is reached. Before Phase 5 the outcome depended on the
+    ///      decoder: the canonical v1.5.0 singleton (solc 0.7.6, ABI coder v1) truncated the argument and
+    ///      the post-check caught it; the local build rejected the word.
+    function test_Escape_DirtyAddressArgumentRejectedAtPreCheck() public {
         _queueNext();
         vm.warp(block.timestamp + ESCAPE_DELAY);
         bytes memory data =
             abi.encodePacked(IModuleManager.setModuleGuard.selector, (uint256(1) << 160) | uint160(address(next)));
-        bytes memory sigs = _sign(_txHash(address(safe), 0, data, Enum.Operation.Call, 0, safe.nonce()));
-        (bool ok, bytes memory ret) = address(safe)
-            .call(
-                abi.encodeCall(
-                    Safe.execTransaction,
-                    (address(safe), 0, data, Enum.Operation.Call, 0, 0, 0, address(0), payable(address(0)), sigs)
-                )
-            );
-        assertFalse(ok, "dirty-argument setModuleGuard must not succeed");
-        bytes memory postCheck =
-            _changed(ISafeFirewallGuard.ProtectedField.MODULE_GUARD, _b32(address(guard)), _b32(address(next)));
-        assertTrue(ret.length == 0 || keccak256(ret) == keccak256(postCheck), "unexpected revert data");
+        _execSignedExpectRevert(
+            address(safe),
+            0,
+            data,
+            Enum.Operation.Call,
+            abi.encodeWithSelector(
+                ISafeFirewallGuard.SelfCallNotAllowed.selector, IModuleManager.setModuleGuard.selector
+            )
+        );
         assertEq(_readSlotAddress(MODULE_GUARD_STORAGE_SLOT), address(guard));
     }
 
@@ -285,45 +283,11 @@ abstract contract EscapePathTest is TimelockTestBase {
         );
     }
 
-    // ---------------------------------------------------------------- I4.10 marker doesn't leak
-
-    function test_Escape_FastReturnMarkerDoesNotLeak() public {
-        _queueNext();
-        vm.warp(block.timestamp + ESCAPE_DELAY);
-        SequenceExecutor sequencer = new SequenceExecutor();
-        address newHandler = _eoa("newHandler");
-        uint256 n = safe.nonce();
-        SequenceExecutor.Step[] memory steps = new SequenceExecutor.Step[](2);
-        steps[0] = SequenceExecutor.Step(
-            address(safe),
-            _signedExecCalldata(address(safe), 0, _setModuleGuardData(address(next)), Enum.Operation.Call, 0, n)
-        );
-        steps[1] = SequenceExecutor.Step(
-            address(safe),
-            _signedExecCalldata(
-                address(safe),
-                0,
-                abi.encodeCall(IFallbackManager.setFallbackHandler, (newHandler)),
-                Enum.Operation.Call,
-                0,
-                n + 1
-            )
-        );
-        (bool[] memory ok, bytes[] memory ret) = sequencer.run(steps);
-        assertTrue(ok[0], "escape step must pass");
-        assertFalse(ok[1], "the next execution must still be compared");
-        // The second execution's pre-check runs on the guard that is still the transaction guard.
-        assertEq(
-            ret[1],
-            _changed(ISafeFirewallGuard.ProtectedField.FALLBACK_HANDLER, _b32(infra.fallbackHandler), _b32(newHandler))
-        );
-    }
-
     // ---------------------------------------------------------------- I4.11 consumed only on success (D7)
 
     /// @dev The inner setGuard reverts (the target refuses the Safe's interface query), so
-    ///      execTransaction returns success == false. safeTxGas must be non-zero, or the Safe reverts
-    ///      GS013 instead (Safe.sol:184). A small safeTxGas can't force the failure: with gasPrice 0
+    ///      execTransaction returns success == false. safeTxGas must be non-zero, or the whole
+    ///      transaction reverts with the inner revert data instead (Safe.sol:184-190). A small safeTxGas can't force the failure: with gasPrice 0
     ///      (required by the refund ban) the Safe forwards gasleft() - 2500 regardless (Safe.sol:180).
     function test_Escape_NotConsumedWhenSetGuardFails() public {
         SafeRefusingGuard x = new SafeRefusingGuard(address(safe));
@@ -357,19 +321,24 @@ abstract contract EscapePathTest is TimelockTestBase {
         module.exec(safe, address(guard), 0, q, Enum.Operation.Call);
     }
 
-    /// @dev Even with a matured item, the module path gets no fast path: the post-check catches it.
+    /// @dev Even with a matured item, the module path gets no fast path. Flipped in Phase 5: the pre-check
+    ///      rejects every module-path self-call (I5.12, I5.13); before, the post-check caught it.
     function test_Escape_ModulePathCannotExecuteMaturedItem() public {
         _queueNext();
         vm.warp(block.timestamp + ESCAPE_DELAY);
         vm.expectRevert(
-            _changed(ISafeFirewallGuard.ProtectedField.MODULE_GUARD, _b32(address(guard)), _b32(address(next)))
+            abi.encodeWithSelector(
+                ISafeFirewallGuard.SelfCallNotAllowed.selector, IModuleManager.setModuleGuard.selector
+            )
         );
         module.exec(safe, address(safe), 0, _setModuleGuardData(address(next)), Enum.Operation.Call);
     }
 
     // ---------------------------------------------------------------- I4.13 escape-shaped batch entries
 
-    function test_Escape_ShapedInnerBatchEntryGetsNoFastPath() public {
+    /// @dev Flipped in Phase 5 (was test_Escape_ShapedInnerBatchEntryGetsNoFastPath): every self-call in a
+    ///      batch is rejected at the pre-check (I5.7); before, the post-check caught it.
+    function test_Escape_ShapedInnerBatchEntryRejectedAtPreCheck() public {
         _queueNext();
         vm.warp(block.timestamp + ESCAPE_DELAY);
         _execSignedExpectRevert(
@@ -377,7 +346,9 @@ abstract contract EscapePathTest is TimelockTestBase {
             0,
             BatchEncoding.wrap(BatchEncoding.call(address(safe), 0, _setModuleGuardData(address(next)))),
             Enum.Operation.DelegateCall,
-            _changed(ISafeFirewallGuard.ProtectedField.MODULE_GUARD, _b32(address(guard)), _b32(address(next)))
+            abi.encodeWithSelector(
+                ISafeFirewallGuard.SelfCallNotAllowed.selector, IModuleManager.setModuleGuard.selector
+            )
         );
     }
 
@@ -497,6 +468,61 @@ abstract contract EscapePathTest is TimelockTestBase {
     }
 }
 
+/// @notice I4.10 isolated on the post-check. Moved here in Phase 5: the real guard now rejects the second
+///         execution's self-call at the pre-check (I5.1), so only a guard without the `_checkCall` seam
+///         lets it reach the post-check, where a leaked R1 marker would show. R1 runs before the seam.
+abstract contract EscapePostOnlyTest is TimelockTestBase {
+    SafeFirewallGuardHarness internal next;
+
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        virtual
+        override
+        returns (SafeFirewallGuardHarness)
+    {
+        return new PostCheckOnlyGuard(config);
+    }
+
+    function setUp() public virtual override {
+        super.setUp();
+        next = _replacement("nextGuardian");
+    }
+
+    // ---------------------------------------------------------------- I4.10 marker doesn't leak
+
+    function test_Escape_FastReturnMarkerDoesNotLeak() public {
+        _queueEscape(address(next), address(next).codehash);
+        vm.warp(block.timestamp + ESCAPE_DELAY);
+        SequenceExecutor sequencer = new SequenceExecutor();
+        address newHandler = _eoa("newHandler");
+        uint256 n = safe.nonce();
+        SequenceExecutor.Step[] memory steps = new SequenceExecutor.Step[](2);
+        steps[0] = SequenceExecutor.Step(
+            address(safe),
+            _signedExecCalldata(address(safe), 0, _setModuleGuardData(address(next)), Enum.Operation.Call, 0, n)
+        );
+        steps[1] = SequenceExecutor.Step(
+            address(safe),
+            _signedExecCalldata(
+                address(safe),
+                0,
+                abi.encodeCall(IFallbackManager.setFallbackHandler, (newHandler)),
+                Enum.Operation.Call,
+                0,
+                n + 1
+            )
+        );
+        (bool[] memory ok, bytes[] memory ret) = sequencer.run(steps);
+        assertTrue(ok[0], "escape step must pass");
+        assertFalse(ok[1], "the next execution must still be compared");
+        // The second execution's pre-check runs on the guard that is still the transaction guard.
+        assertEq(
+            ret[1],
+            _changed(ISafeFirewallGuard.ProtectedField.FALLBACK_HANDLER, _b32(infra.fallbackHandler), _b32(newHandler))
+        );
+    }
+}
+
 /// @notice I4.9: R1 doesn't depend on policy. Both seams always revert, and queueing, executing and
 ///         cancelling an escape still work.
 abstract contract EscapeHostileGuardTest is TimelockTestBase {
@@ -599,5 +625,34 @@ contract EscapeCompromisedStateUnitTest is EscapeCompromisedStateTest, LocalSafe
 contract EscapeCompromisedStateForkTest is EscapeCompromisedStateTest, FeatureForkSafe {
     function _beforeGuardInstall() internal override(EscapeCompromisedStateTest, FirewallTestBase) {
         EscapeCompromisedStateTest._beforeGuardInstall();
+    }
+}
+
+contract EscapePostOnlyUnitTest is EscapePostOnlyTest, LocalSafe {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        override(EscapePostOnlyTest, FirewallTestBase)
+        returns (SafeFirewallGuardHarness)
+    {
+        return EscapePostOnlyTest._newGuard(config);
+    }
+
+    function setUp() public override(EscapePostOnlyTest, FirewallTestBase) {
+        EscapePostOnlyTest.setUp();
+    }
+}
+
+/// forge-config: default.fuzz.runs = 64
+contract EscapePostOnlyForkTest is EscapePostOnlyTest, FeatureForkSafe {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        override(EscapePostOnlyTest, FirewallTestBase)
+        returns (SafeFirewallGuardHarness)
+    {
+        return EscapePostOnlyTest._newGuard(config);
+    }
+
+    function setUp() public override(EscapePostOnlyTest, FirewallTestBase) {
+        EscapePostOnlyTest.setUp();
     }
 }

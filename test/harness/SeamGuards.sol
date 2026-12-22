@@ -16,11 +16,11 @@ contract PreCheckOnlyGuard is SafeFirewallGuardHarness {
     function _compareProtectedState() internal view override {}
 }
 
-/// @notice Post-check only: the delegatecall/operation policy is disabled (Phase 2, I2.20, I2.13, I2.15).
+/// @notice Post-check only: the delegatecall and self-call policy (`_checkCall`) is disabled (Phase 2, I2.20, I2.13, I2.15).
 contract PostCheckOnlyGuard is SafeFirewallGuardHarness {
     constructor(FirewallConfig memory config) SafeFirewallGuardHarness(config) {}
 
-    function _checkOperation(address, Enum.Operation, ExecutionPath) internal view override {}
+    function _checkCall(address, uint256, bytes memory, Enum.Operation, ExecutionPath) internal view override {}
 }
 
 /// @notice Both seams always revert. R2 must still pass (I2.5).
@@ -33,7 +33,7 @@ contract PolicyAlwaysRevertsGuard is SafeFirewallGuardHarness {
 
     constructor(FirewallConfig memory config) SafeFirewallGuardHarness(config) {}
 
-    function _checkOperation(address, Enum.Operation, ExecutionPath) internal view override {
+    function _checkCall(address, uint256, bytes memory, Enum.Operation, ExecutionPath) internal view override {
         if (FORCE_REVERT) revert SeamForcedRevert();
     }
 
@@ -65,7 +65,7 @@ contract CompareSpyGuard is SafeFirewallGuardHarness {
 contract UnsafeOrderGuard is SafeFirewallGuardHarness {
     constructor(FirewallConfig memory config) SafeFirewallGuardHarness(config) {}
 
-    function _checkOperation(address, Enum.Operation, ExecutionPath) internal view override {}
+    function _checkCall(address, uint256, bytes memory, Enum.Operation, ExecutionPath) internal view override {}
 
     function _compareProtectedState() internal view override {
         SafeSlots.ownersHash(SAFE);

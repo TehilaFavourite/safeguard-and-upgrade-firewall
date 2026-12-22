@@ -17,7 +17,7 @@ timestamp SafeFirewallGuard.queueEscape  # 13-16
 timestamp SafeFirewallGuard.markExpired  # 13-16
 timestamp SafeFirewallGuard._requireExecutable  # 13-16
 timestamp SafeFirewallGuard._isLive  # 13-16
-dead-code SafeFirewallGuard._advanceKeyEpoch  # 17
+timestamp SafeFirewallGuard.queueSelfCall  # 23
 low-level-calls SafeFirewallGuard._staticWord  # 18
 naming-convention ISafeFirewallGuard.ESCAPE_DELAY  # 19-22
 naming-convention ISafeFirewallGuard.CONFIG_DELAY  # 19-22

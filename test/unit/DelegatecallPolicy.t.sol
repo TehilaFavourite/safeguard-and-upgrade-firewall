@@ -58,11 +58,9 @@ abstract contract DelegatecallPolicyTest is FirewallTestBase {
         assertEq(recipient.balance, 1 wei);
     }
 
-    /// @dev An inner self-call (setFallbackHandler) is still caught only by the post-check
-    ///      (ProtectedStateChanged). Phase 3 decodes batches, but the pre-check has no self-call rule until
-    ///      Phase 5. It flips to a pre-check rejection then, and this expectation is updated. (The ADR 0018
-    ///      batch gap, an inner call to GUARD, flipped in Phase 3: see BatchPolicy.t.sol.)
-    function test_Delegatecall_InterimBatchInnerCallCaughtOnlyByPostCheck() public {
+    /// @dev Flipped in Phase 5 (was test_Delegatecall_InterimBatchInnerCallCaughtOnlyByPostCheck): an inner
+    ///      self-call is now rejected at the pre-check (I5.7, ADR 0024 consequences).
+    function test_Delegatecall_BatchInnerSelfCallRejectedAtPreCheck() public {
         address newHandler = _eoa("newHandler");
         bytes memory inner = abi.encodeCall(IFallbackManager.setFallbackHandler, (newHandler));
         _execSignedExpectRevert(
@@ -70,7 +68,9 @@ abstract contract DelegatecallPolicyTest is FirewallTestBase {
             0,
             _batchOf(address(safe), 0, inner),
             Enum.Operation.DelegateCall,
-            _changed(ISafeFirewallGuard.ProtectedField.FALLBACK_HANDLER, _b32(infra.fallbackHandler), _b32(newHandler))
+            abi.encodeWithSelector(
+                ISafeFirewallGuard.SelfCallNotAllowed.selector, IFallbackManager.setFallbackHandler.selector
+            )
         );
     }
 

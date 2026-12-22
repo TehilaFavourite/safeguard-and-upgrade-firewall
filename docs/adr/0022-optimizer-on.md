@@ -126,7 +126,11 @@ under EIP-170. Gas per transaction is cents either way.
   factory carries two. Checked with a throwaway comment added to `SafeFirewallGuard.sol`: the raw
   factory init-code hash changed, all four stripped hashes did not. What the stripped hash does
   not cover is exactly the metadata: the solc version inside it is checked by the compiler pin, not
-  by this table.
+  by this table. **Re-baseline rule:** the table is replaced only when `src/` logic changes on
+  purpose (a phase's implementation), and each replacement records the commit and the reason here.
+  A hash that moves without an intended logic change means the compiler output changed, so it gets
+  the known-bugs check above, not a re-baseline. The check is a per-phase gate
+  (`docs/engineering-principles.md`, workflow step 4).
 
   New baseline, forge 1.8.5, at `f86434b`, metadata stripped (this replaces the table above):
 
@@ -138,6 +142,15 @@ under EIP-170. Gas per transaction is cents either way.
   The attribution comment added to `src/interfaces/ISafeGuards.sol` afterwards left all four
   stripped hashes unchanged. It moved five gas snapshot entries by ±12 gas (metadata bytes, as in
   `f86434b`), and the snapshot was regenerated.
+
+  **Re-baseline (2026-12-22), Phase 5.** Reason: `src/` logic changed on purpose, for the Phase 5
+  self-call policy (ADR 0024). Base commit `16042f2` plus the Phase 5 commits. Forge 1.8.5,
+  metadata stripped. This replaces the `f86434b` table:
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0xc854895add84595aab9edf894ca5e7f7e40f1adb261e94c2bc64d5500f7010a8` | `0x0877c045fe701d43ef965c333f7f69fb3a373bb2c035d67a15b062c6eda5f9cc` | 1 |
+  | `GuardFactory` | `0x93c4e74080540b89d0baf99caffbb701e19df8ffa7b2cf7295ae30dcf54f0886` | `0x6a0e9410c397ab15e775b685cb2ab7cbbf1777c9f6ca95730007ea05d2a57a42` | 2 |
 - **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
   reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
   with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165

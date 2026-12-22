@@ -55,9 +55,63 @@ abstract contract ProtectedStateBase is FirewallTestBase {
     }
 }
 
-/// @notice I2.12, I2.15 (valid setter changes), I2.16, I2.17 with the installed guard. In Phase 2 no
-///         change to a protected field is authorized, so each of these self-calls must revert.
+/// @notice I2.17 and the no-change regression with the installed guard. The setter tests (I2.12, I2.15,
+///         I2.16) moved to ProtectedStatePostOnlyTest in Phase 5: the real guard now rejects those
+///         self-calls at the pre-check (I5.1, I5.8), so only a guard without the `_checkCall` seam lets
+///         them reach the post-check.
 abstract contract ProtectedStateTest is ProtectedStateBase {
+    /// @dev Regression: an execution that changes no protected field passes.
+    function test_PostCheck_NoProtectedChangePasses() public {
+        address recipient = _eoa("recipient");
+        assertTrue(_execSigned(recipient, 1 wei, "", Enum.Operation.Call));
+    }
+
+    /// @dev I2.17: the guard's slot constants equal the installed Safe source and the live layout.
+    function test_SafeSlots_ConstantsMatchSafeSource() public view {
+        assertEq(SafeSlots.SINGLETON_SLOT, SINGLETON_SLOT, "singleton slot");
+        assertEq(SafeSlots.GUARD_SLOT, GUARD_STORAGE_SLOT, "guard slot");
+        assertEq(SafeSlots.MODULE_GUARD_SLOT, MODULE_GUARD_STORAGE_SLOT, "module guard slot");
+        assertEq(SafeSlots.FALLBACK_HANDLER_SLOT, FALLBACK_HANDLER_SLOT, "fallback handler slot");
+        assertEq(SafeSlots.THRESHOLD_SLOT, THRESHOLD_SLOT, "threshold slot");
+        assertEq(SafeSlots.MAX_MODULES, MAX_MODULES, "max modules");
+
+        // Live layout: each slot holds the value set through the real setters during setUp.
+        assertEq(_readSlotAddress(bytes32(SafeSlots.SINGLETON_SLOT)), infra.singleton, "live singleton");
+        assertEq(_readSlotAddress(SafeSlots.GUARD_SLOT), address(guard), "live guard");
+        assertEq(_readSlotAddress(SafeSlots.MODULE_GUARD_SLOT), address(guard), "live module guard");
+        assertEq(_readSlotAddress(SafeSlots.FALLBACK_HANDLER_SLOT), infra.fallbackHandler, "live fallback handler");
+        assertEq(abi.decode(safe.getStorageAt(SafeSlots.THRESHOLD_SLOT, 1), (uint256)), THRESHOLD, "live threshold");
+    }
+}
+
+/// @notice I2.12, I2.13, I2.15 (setter changes and raw writes), I2.16, fail-closed corruption: the
+///         `_checkCall` seam is disabled, so a delegatecall or a self-call can change Safe state and only
+///         the post-check stands in the way.
+abstract contract ProtectedStatePostOnlyTest is ProtectedStateBase {
+    SlotWriter internal writer;
+
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        virtual
+        override
+        returns (SafeFirewallGuardHarness)
+    {
+        return new PostCheckOnlyGuard(config);
+    }
+
+    function setUp() public virtual override {
+        super.setUp();
+        writer = new SlotWriter();
+    }
+
+    function _write(bytes32 slot, bytes32 value) internal pure returns (bytes memory) {
+        return abi.encodeCall(SlotWriter.write, (slot, value));
+    }
+
+    // ---------------------------------------------------------------- I2.12, I2.15, I2.16 setter changes
+    // Moved from ProtectedStateTest in Phase 5 (ADR 0024 consequences). In Phase 2 no change to a
+    // protected field is authorized, so each of these self-calls must revert in the post-check.
+
     function test_PostCheck_GuardSlotChangeReverts() public {
         address other = address(new SafeFirewallGuardHarness(_config()));
         _execSignedExpectRevert(
@@ -148,53 +202,6 @@ abstract contract ProtectedStateTest is ProtectedStateBase {
             abi.encodeCall(IFallbackManager.setFallbackHandler, (newHandler)),
             Enum.Operation.Call
         );
-    }
-
-    /// @dev Regression: an execution that changes no protected field passes.
-    function test_PostCheck_NoProtectedChangePasses() public {
-        address recipient = _eoa("recipient");
-        assertTrue(_execSigned(recipient, 1 wei, "", Enum.Operation.Call));
-    }
-
-    /// @dev I2.17: the guard's slot constants equal the installed Safe source and the live layout.
-    function test_SafeSlots_ConstantsMatchSafeSource() public view {
-        assertEq(SafeSlots.SINGLETON_SLOT, SINGLETON_SLOT, "singleton slot");
-        assertEq(SafeSlots.GUARD_SLOT, GUARD_STORAGE_SLOT, "guard slot");
-        assertEq(SafeSlots.MODULE_GUARD_SLOT, MODULE_GUARD_STORAGE_SLOT, "module guard slot");
-        assertEq(SafeSlots.FALLBACK_HANDLER_SLOT, FALLBACK_HANDLER_SLOT, "fallback handler slot");
-        assertEq(SafeSlots.THRESHOLD_SLOT, THRESHOLD_SLOT, "threshold slot");
-        assertEq(SafeSlots.MAX_MODULES, MAX_MODULES, "max modules");
-
-        // Live layout: each slot holds the value set through the real setters during setUp.
-        assertEq(_readSlotAddress(bytes32(SafeSlots.SINGLETON_SLOT)), infra.singleton, "live singleton");
-        assertEq(_readSlotAddress(SafeSlots.GUARD_SLOT), address(guard), "live guard");
-        assertEq(_readSlotAddress(SafeSlots.MODULE_GUARD_SLOT), address(guard), "live module guard");
-        assertEq(_readSlotAddress(SafeSlots.FALLBACK_HANDLER_SLOT), infra.fallbackHandler, "live fallback handler");
-        assertEq(abi.decode(safe.getStorageAt(SafeSlots.THRESHOLD_SLOT, 1), (uint256)), THRESHOLD, "live threshold");
-    }
-}
-
-/// @notice I2.13, I2.15 (raw writes), fail-closed corruption: the operation policy is disabled, so a
-///         delegatecall can write Safe storage and only the post-check stands in the way.
-abstract contract ProtectedStatePostOnlyTest is ProtectedStateBase {
-    SlotWriter internal writer;
-
-    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
-        internal
-        virtual
-        override
-        returns (SafeFirewallGuardHarness)
-    {
-        return new PostCheckOnlyGuard(config);
-    }
-
-    function setUp() public virtual override {
-        super.setUp();
-        writer = new SlotWriter();
-    }
-
-    function _write(bytes32 slot, bytes32 value) internal pure returns (bytes memory) {
-        return abi.encodeCall(SlotWriter.write, (slot, value));
     }
 
     /// @dev I2.15: a raw write to any scalar protected slot is caught, with exact before and after values.

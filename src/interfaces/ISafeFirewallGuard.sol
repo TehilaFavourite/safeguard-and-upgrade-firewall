@@ -25,7 +25,8 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     enum ItemKind {
         ESCAPE, // guard removal or replacement (ADR 0014), 72h
         GUARDIAN_CHANGE, // guardian replacement (ADR 0008), 48h
-        CONFIG // guard configuration (Phases 6-7), 48h
+        CONFIG, // guard configuration (Phases 6-7), 48h
+        SELF_CALL // timelocked Safe self-call (ADR 0016, ADR 0024), 72h
     }
 
     enum ItemStatus {
@@ -102,6 +103,20 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     error EscapeCodehashMismatch(address target, bytes32 expected, bytes32 actual);
     /// @notice setGuard(x) before the module guard slot equals x (ADR 0014).
     error EscapeOrderViolation(address target, address moduleGuard);
+
+    // ---- self-calls (ADR 0016, ADR 0024) ----
+
+    /// @notice A call to the Safe itself that no rule permits (I5.7-I5.9, I5.11-I5.13). Calldata shorter
+    ///         than 4 bytes reports a zero-padded selector.
+    error SelfCallNotAllowed(bytes4 selector);
+    /// @notice A timelocked self-call with no queued item for this exact calldata (I5.1).
+    error SelfCallNotQueued(bytes32 dataHash);
+    /// @notice An item for this exact calldata is already queued (I5.3).
+    error SelfCallAlreadyPending(bytes32 dataHash, bytes32 id);
+    /// @notice `queueSelfCall` with a selector that is not one of the six timelocked functions (I5.16).
+    error SelfCallNotTimelocked(bytes4 selector);
+    /// @notice `queueSelfCall` calldata with the wrong ABI length or a dirty address word (I5.16).
+    error SelfCallNotCanonical(bytes4 selector);
 
     /// @notice A signed transaction set a gas refund field (ADR 0010).
     error RefundNotAllowed(uint256 gasPrice, address gasToken, address refundReceiver);
@@ -203,6 +218,13 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
 
     /// @notice Execute a matured guardian change. Signed path only (ADR 0023, D2).
     function executeGuardianChange(bytes32 id) external;
+
+    /// @notice Queue a timelocked Safe self-call (72h). Signed path. The signers later sign exactly
+    ///         `data` as a transaction to the Safe (ADR 0024, 5.1).
+    function queueSelfCall(bytes calldata data) external returns (bytes32 id);
+
+    /// @notice The queued self-call item for `keccak256(data)`, or zero.
+    function pendingSelfCall(bytes32 dataHash) external view returns (bytes32);
 
     /// @notice Cancel any non-escape item. Signed path.
     function cancel(bytes32 id) external;

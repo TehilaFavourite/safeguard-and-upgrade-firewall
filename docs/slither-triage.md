@@ -43,3 +43,12 @@ Phase 4 findings, all triaged.
 | 17 | `dead-code` | `SafeFirewallGuard._advanceKeyEpoch` | Accepted | The Phase 7 and 8 power-reducing changes call it (ADR 0023, D6). Until then only the test harness reaches it. It is `internal`, so it has no external entry point. |
 | 18 | `low-level-calls` | `SafeFirewallGuard._staticWord` | Accepted | The I4.20 binding reads (ADR 0023): `staticcall` only, with success, length and decode checked explicitly, and every failure reported as `EscapeTargetNotBound`. A high-level call would revert with the target's own data and couldn't be checked against length. `check-guard-opcodes.sh` confirms there are 0 CALL, DELEGATECALL or CALLCODE. |
 | 19-22 | `naming-convention` | `ISafeFirewallGuard.ESCAPE_DELAY()`, `CONFIG_DELAY()`, `GUARDIAN_DELAY()`, `EXPIRY_WINDOW()` | Accepted | Getters for the constants, named to match (as #5-8). |
+
+## Phase 5 (2026-12-22, Slither 0.11.6)
+
+The Phase 4 results are unchanged except for two changes: one finding is new and one is gone.
+
+| # | Detector | Location | Status | Reason |
+|---|---|---|---|---|
+| 17 | `dead-code` | `SafeFirewallGuard._advanceKeyEpoch` | **Resolved** | Production code now calls it: a successful `disableModule(m)` advances the module key epoch (ADR 0024 5.7, 5.8). The accepted entry is pruned. |
+| 23 | `timestamp` | `queueSelfCall` | Accepted | Same as #13-16: `_isLive(pending)` in the duplicate check (`SelfCallAlreadyPending`) compares against wall-clock `eta`/`expiresAt` over a 72 h delay. Covered by `test_QueueSelfCall_OnePendingPerCalldata` and `test_QueueSelfCall_AgainAfterExpiryGetsNewId` (boundary at `expiresAt` ±1 s). |

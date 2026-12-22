@@ -12,9 +12,10 @@ import {MemoryReader} from "./libraries/MemoryReader.sol";
 
 /// @title SafeFirewallGuard
 /// @notice Transaction guard and module guard bound to a single Safe v1.5.0 (ADR 0001, ADR 0007).
-/// @dev Phase 4 scope: the hook prefix, the refund ban, R1 escape, R2 cancellation, calls to the
+/// @dev Phase 5 scope: the hook prefix, the refund ban, R1 escape, R2 cancellation, calls to the
 ///      guard, the expected-singleton check, the delegatecall policy, strict batch decoding, the
-///      protected-state snapshot/compare, and the timelock queue with escape and guardian items.
+///      protected-state snapshot/compare, the timelock queue with escape and guardian items, and the
+///      self-call policy (ADR 0016, ADR 0024).
 ///      ⚠️ Not deployable before Phase 10: the allowlist and caps are not yet in place
 ///      (docs/build-plan.md).
 ///      Not upgradeable. Replacement happens only through the escape path (ADR 0014).
@@ -48,6 +49,17 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     uint256 private constant SELECTOR_SIZE = 4;
     uint256 private constant ADDRESS_BITS = 160;
     uint256 private constant ABI_WORD = 32;
+    /// @dev The key prefix of `enableModule(m)` items: each module has its own key (ADR 0024, 5.7).
+    bytes32 private constant MODULE_KEY = keccak256("safe-firewall.key.module");
+    /// @dev `SENTINEL_MODULES`, ModuleManager.sol:62.
+    address private constant SENTINEL_MODULES = address(0x1);
+
+    /// @dev What the pre-check authorized for the post-check (ADR 0024, 5.2).
+    enum SelfCallMode {
+        NONE,
+        ITEM, // a matured timelocked item: field mask, consumed on success
+        DISABLE_MODULE // immediate: exact after-value, epoch advanced on success
+    }
 
     /// @dev Which fast path the pre-check took; the post-hook skips the comparison for both.
     enum FastPath {
@@ -74,6 +86,8 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     mapping(bytes32 id => EscapeTarget) private _escapes;
     mapping(address target => bytes32 id) private _pendingEscapes;
     mapping(bytes32 id => address) private _guardianChanges;
+    /// @dev The queued self-call item for each exact calldata hash (ADR 0024, 5.1). QUEUED items only.
+    mapping(bytes32 dataHash => bytes32 id) private _pendingSelfCalls;
 
     /// @dev The execution currently being guarded. `NONE` means no execution is active, so this
     ///      one variable is both the reentrancy flag and the path record (ADR 0005, ADR 0007).
@@ -91,6 +105,17 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     bytes32 private transient _snapModulesHash;
     bytes32 private transient _snapOwnersHash;
     uint256 private transient _snapThreshold;
+    uint256 private transient _snapModuleCount;
+
+    // Self-call authorization, set in the pre-check and used in the post-hook (ADR 0024).
+    SelfCallMode private transient _selfCallMode;
+    bytes32 private transient _selfCallItem;
+    /// @dev Bit `uint8(field)` set: that field may change on success.
+    uint256 private transient _selfCallMask;
+    address private transient _disablePrev;
+    address private transient _disableTarget;
+    /// @dev True while `_checkCall` runs for a batch entry: every self-call there is rejected (I5.7).
+    bool private transient _inBatchEntry;
 
     /// @param config Full configuration. All of it is passed here (there is no initializer), so the
     ///        CREATE2 address commits to the config (ADR 0007).
@@ -141,7 +166,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _rejectCallToGuard(to, value, data, operation, ExecutionPath.SIGNED); // step 7 (ADR 0018)
         _requireExpectedSingleton(); // step 8 (ADR 0020, I2.23)
         _snapshotProtectedState(); // step 9 (ADR 0020)
-        _checkOperation(to, operation, ExecutionPath.SIGNED); // step 10, policy pipeline (ADR 0003)
+        _checkCall(to, value, data, operation, ExecutionPath.SIGNED); // step 10, policy pipeline (ADR 0003)
         _checkBatch(to, value, data, operation); // step 10, each inner call of a batch (ADR 0003)
     }
 
@@ -162,7 +187,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             }
             return;
         }
+        // ADR 0024 5.9: a failed execution gets the full comparison; masks and exact after-values apply
+        // only on success.
+        if (!success) _selfCallMode = SelfCallMode.NONE;
         _compareProtectedState();
+        if (success) _settleSelfCall();
         _clearSnapshot();
     }
 
@@ -184,7 +213,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _rejectCallToGuard(to, value, data, operation, ExecutionPath.MODULE); // step 7 (ADR 0018)
         _requireExpectedSingleton(); // step 8 (ADR 0020, I2.23)
         _snapshotProtectedState(); // step 9 (ADR 0020)
-        _checkOperation(to, operation, ExecutionPath.MODULE); // step 10 (threat model §3.3)
+        _checkCall(to, value, data, operation, ExecutionPath.MODULE); // step 10 (threat model §3.3)
         return NO_MODULE_TX_HASH;
     }
 
@@ -226,6 +255,40 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _cancel(id, item, SAFE);
     }
 
+    // ------------------------------------------------------------------------------- self-calls
+
+    /// @inheritdoc ISafeFirewallGuard
+    /// @dev ADR 0024 5.1: the selector is one of the six timelocked functions and the encoding is
+    ///      canonical (I5.16); `enableModule` must fit under MAX_MODULES now (5.5); one pending item
+    ///      per exact calldata. The key is the calldata hash, except `enableModule(m)`, keyed by module
+    ///      `m` so that `disableModule(m)` supersedes it (5.7, 5.11).
+    function queueSelfCall(bytes calldata data) external override returns (bytes32 id) {
+        _requireSignedPath();
+        bytes memory d = data;
+        bytes4 selector = _selectorOf(d);
+        if (d.length < SELECTOR_SIZE || _maskOf(selector) == 0) revert SelfCallNotTimelocked(selector);
+        _requireCanonical(d, selector);
+
+        bytes32 dataHash = keccak256(d);
+        bytes32 key = dataHash;
+        if (selector == ISafe.enableModule.selector) {
+            if (SafeSlots.modules(SAFE).length + 1 > SafeSlots.MAX_MODULES) {
+                revert TooManyModules(SafeSlots.MAX_MODULES);
+            }
+            key = _moduleKey(_addressWord(d, 0));
+        }
+        bytes32 pending = _pendingSelfCalls[dataHash];
+        if (pending != bytes32(0) && _isLive(pending)) revert SelfCallAlreadyPending(dataHash, pending);
+
+        id = _queue(ItemKind.SELF_CALL, key, d);
+        _pendingSelfCalls[dataHash] = id;
+    }
+
+    /// @inheritdoc ISafeFirewallGuard
+    function pendingSelfCall(bytes32 dataHash) external view override returns (bytes32) {
+        return _pendingSelfCalls[dataHash];
+    }
+
     // ---------------------------------------------------------------------------- guardian items
 
     /// @inheritdoc ISafeFirewallGuard
@@ -258,6 +321,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _requireSignedPath();
         Item storage item = _requireQueued(id);
         if (item.kind == ItemKind.ESCAPE) revert EscapeRequiresCancelEscape(id);
+        _clearPendingSelfCall(id, item);
         _cancel(id, item, SAFE);
     }
 
@@ -270,6 +334,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (item.kind == ItemKind.ESCAPE || item.kind == ItemKind.GUARDIAN_CHANGE) {
             revert GuardianCannotCancel(id, item.kind);
         }
+        _clearPendingSelfCall(id, item);
         _cancel(id, item, msg.sender);
     }
 
@@ -282,6 +347,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (block.timestamp < item.expiresAt) revert NotExpiredYet(id, item.expiresAt);
         item.status = ItemStatus.EXPIRED;
         if (item.kind == ItemKind.ESCAPE) _clearPendingEscape(id);
+        _clearPendingSelfCall(id, item);
         emit Expired(id, item.kind);
     }
 
@@ -321,14 +387,25 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
 
     // ------------------------------------------------------------------------- seams (ADR 0020 D1)
 
-    /// @dev Policy step 10: the delegatecall rule. On the signed path a DelegateCall may only target
-    ///      MULTISEND_CALL_ONLY (ADR 0003). On the module path it is never allowed (threat model §3.3).
+    /// @dev Policy step 10 (ADR 0024 5.6), for a top-level call and for each batch entry:
+    ///      - the delegatecall rule: on the signed path a DelegateCall may only target
+    ///        MULTISEND_CALL_ONLY (ADR 0003); on the module path it is never allowed (threat model §3.3);
+    ///      - the self-call rule for every Call to SAFE (ADR 0016, ADR 0024).
+    ///      Batch entries reach it with only the first 4 bytes of their calldata (or fewer, if shorter):
+    ///      enough for the self-call rule, which rejects every entry to SAFE. A rule that needs entry
+    ///      parameters must change that (docs/progress.md, Phase 6).
     ///      `internal virtual` only so test subclasses can disable it. Nothing in `src/` may override
     ///      it (script/check-seam-overrides.sh).
-    function _checkOperation(address to, Enum.Operation operation, ExecutionPath path) internal view virtual {
-        if (operation != Enum.Operation.DelegateCall) return;
-        if (path == ExecutionPath.MODULE) revert ModuleDelegateCallNotAllowed(to);
-        if (to != MULTISEND_CALL_ONLY) revert DelegateCallNotAllowed(to);
+    function _checkCall(address to, uint256 value, bytes memory data, Enum.Operation operation, ExecutionPath path)
+        internal
+        virtual
+    {
+        if (operation == Enum.Operation.DelegateCall) {
+            if (path == ExecutionPath.MODULE) revert ModuleDelegateCallNotAllowed(to);
+            if (to != MULTISEND_CALL_ONLY) revert DelegateCallNotAllowed(to);
+            return;
+        }
+        if (to == SAFE) _checkSelfCall(value, data, path);
     }
 
     /// @dev Post-check comparison (ADR 0020). The singleton is read first, through the proxy's own
@@ -336,18 +413,32 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      because before it the code answering them may be an attacker's.
     ///      `internal virtual` only so test subclasses can disable it. Nothing in `src/` may override
     ///      it (script/check-seam-overrides.sh).
+    ///      Every field is read exactly once. With a matured item (ADR 0024 5.2), the fields in its
+    ///      mask may differ; with `disableModule`, the module list must be exactly the pre-check list
+    ///      minus that module (5.10). The post-hook clears both before a failed execution (5.9).
     function _compareProtectedState() internal view virtual {
         _requireUnchanged(ProtectedField.SINGLETON, _word(_expectedSingleton), _word(SafeSlots.masterCopy(SAFE)));
-        _requireUnchanged(ProtectedField.GUARD, _snapGuard, SafeSlots.word(SAFE, SafeSlots.GUARD_SLOT));
-        _requireUnchanged(
-            ProtectedField.MODULE_GUARD, _snapModuleGuard, SafeSlots.word(SAFE, SafeSlots.MODULE_GUARD_SLOT)
+        SelfCallMode mode = _selfCallMode;
+        uint256 mask = mode == SelfCallMode.ITEM ? _selfCallMask : 0;
+        _compareField(mask, ProtectedField.GUARD, _snapGuard, SafeSlots.word(SAFE, SafeSlots.GUARD_SLOT));
+        _compareField(
+            mask, ProtectedField.MODULE_GUARD, _snapModuleGuard, SafeSlots.word(SAFE, SafeSlots.MODULE_GUARD_SLOT)
         );
-        _requireUnchanged(
-            ProtectedField.FALLBACK_HANDLER, _snapFallbackHandler, SafeSlots.word(SAFE, SafeSlots.FALLBACK_HANDLER_SLOT)
+        _compareField(
+            mask,
+            ProtectedField.FALLBACK_HANDLER,
+            _snapFallbackHandler,
+            SafeSlots.word(SAFE, SafeSlots.FALLBACK_HANDLER_SLOT)
         );
-        _requireUnchanged(ProtectedField.MODULES, _snapModulesHash, SafeSlots.modulesHash(SAFE));
-        _requireUnchanged(ProtectedField.OWNERS, _snapOwnersHash, SafeSlots.ownersHash(SAFE));
-        _requireUnchanged(ProtectedField.THRESHOLD, bytes32(_snapThreshold), bytes32(SafeSlots.threshold(SAFE)));
+        address[] memory moduleList = SafeSlots.modules(SAFE);
+        bytes32 modulesHash = keccak256(abi.encode(moduleList));
+        if (mode == SelfCallMode.DISABLE_MODULE) {
+            _requireExactRemoval(moduleList, modulesHash);
+        } else {
+            _compareField(mask, ProtectedField.MODULES, _snapModulesHash, modulesHash);
+        }
+        _compareField(mask, ProtectedField.OWNERS, _snapOwnersHash, SafeSlots.ownersHash(SAFE));
+        _compareField(mask, ProtectedField.THRESHOLD, bytes32(_snapThreshold), bytes32(SafeSlots.threshold(SAFE)));
     }
 
     // ------------------------------------------------------------------------- queue (internal)
@@ -535,7 +626,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             || selector == ISafeFirewallGuard.cancelEscape.selector
             || selector == ISafeFirewallGuard.queueGuardianChange.selector
             || selector == ISafeFirewallGuard.executeGuardianChange.selector
-            || selector == ISafeFirewallGuard.cancel.selector;
+            || selector == ISafeFirewallGuard.cancel.selector || selector == ISafeFirewallGuard.queueSelfCall.selector;
     }
 
     /// @dev Step 8 (ADR 0020, I2.23): catches a Safe that was already compromised before this
@@ -547,23 +638,178 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     }
 
     /// @dev Step 10 for batches (ADR 0003). Applies only to a DelegateCall to MULTISEND_CALL_ONLY, the
-    ///      only delegatecall `_checkOperation` lets through on the signed path:
+    ///      only delegatecall `_checkCall` lets through on the signed path:
     ///      - the outer value must be zero (D2);
     ///      - the batch is decoded strictly;
     ///      - each inner call goes through the same per-call policy as a top-level Call. Inner calls to
     ///        the guard are always rejected, so config and escape calls are top-level only (ADR 0023 D3).
     ///      There are no fast paths for entries: R1 and R2 apply only to top-level transactions, so a
     ///      batch always gets the post-check.
-    function _checkBatch(address to, uint256 value, bytes memory data, Enum.Operation operation) private view {
+    function _checkBatch(address to, uint256 value, bytes memory data, Enum.Operation operation) private {
         if (operation != Enum.Operation.DelegateCall || to != MULTISEND_CALL_ONLY) return;
         if (value != 0) revert DelegateCallValueNotZero(value);
 
         MultiSendDecoder.Entry[] memory entries = MultiSendDecoder.decode(data, SAFE);
+        _inBatchEntry = true;
         for (uint256 i = 0; i < entries.length; i++) {
-            address inner = entries[i].to;
-            if (inner == address(this)) revert GuardCallRejected(MultiSendDecoder.selectorOf(data, entries[i]));
-            if (inner == MULTISEND_CALL_ONLY) revert NestedBatchNotAllowed(i);
+            MultiSendDecoder.Entry memory entry = entries[i];
+            if (entry.to == address(this)) revert GuardCallRejected(MultiSendDecoder.selectorOf(data, entry));
+            if (entry.to == MULTISEND_CALL_ONLY) revert NestedBatchNotAllowed(i);
+            _checkCall(entry.to, entry.value, _entryPrefix(data, entry), Enum.Operation.Call, ExecutionPath.SIGNED);
         }
+        _inBatchEntry = false;
+    }
+
+    /// @dev Up to the first 4 bytes of an entry's calldata, as `bytes`. See `_checkCall`.
+    function _entryPrefix(bytes memory data, MultiSendDecoder.Entry memory entry)
+        private
+        pure
+        returns (bytes memory prefix)
+    {
+        uint256 n = entry.dataLength < SELECTOR_SIZE ? entry.dataLength : SELECTOR_SIZE;
+        prefix = new bytes(n);
+        for (uint256 i = 0; i < n; i++) {
+            prefix[i] = bytes1(MemoryReader.readUint8(data, entry.dataOffset + i));
+        }
+    }
+
+    // ------------------------------------------------------------------------- self-calls (internal)
+
+    /// @dev The self-call rule (ADR 0016, ADR 0024). Called for every Call to SAFE that reached the
+    ///      pipeline, so R1 shapes and the R2 cancellation have already been taken.
+    ///      - Module path, batch entry, any value, or calldata shorter than 4 bytes: rejected (5.3, 5.13,
+    ///        I5.7, I5.9).
+    ///      - `disableModule`: immediate, canonical encoding (5.4, 5.10).
+    ///      - A timelocked selector: a matured item for the exact calldata (5.1).
+    ///      - Anything else, including setGuard/setModuleGuard without a pending escape: rejected (I5.8).
+    function _checkSelfCall(uint256 value, bytes memory data, ExecutionPath path) private {
+        bytes4 selector = _selectorOf(data);
+        if (path != ExecutionPath.SIGNED || _inBatchEntry || value != 0 || data.length < SELECTOR_SIZE) {
+            revert SelfCallNotAllowed(selector);
+        }
+        if (selector == ISafe.disableModule.selector) {
+            _requireCanonical(data, selector);
+            _selfCallMode = SelfCallMode.DISABLE_MODULE;
+            _disablePrev = _addressWord(data, 0);
+            _disableTarget = _addressWord(data, 1);
+            return;
+        }
+        uint256 mask = _maskOf(selector);
+        if (mask == 0) revert SelfCallNotAllowed(selector);
+
+        bytes32 dataHash = keccak256(data);
+        bytes32 id = _pendingSelfCalls[dataHash];
+        if (id == bytes32(0)) revert SelfCallNotQueued(dataHash);
+        _requireExecutable(id);
+        if (selector == ISafe.enableModule.selector && _snapModuleCount + 1 > SafeSlots.MAX_MODULES) {
+            revert TooManyModules(SafeSlots.MAX_MODULES);
+        }
+        _selfCallMode = SelfCallMode.ITEM;
+        _selfCallItem = id;
+        _selfCallMask = mask;
+    }
+
+    /// @dev Post-hook, success only (ADR 0024 5.1, 5.8): consume the item, or advance the disabled
+    ///      module's key epoch.
+    function _settleSelfCall() private {
+        SelfCallMode mode = _selfCallMode;
+        if (mode == SelfCallMode.ITEM) {
+            bytes32 id = _selfCallItem;
+            Item storage item = _items[id];
+            item.status = ItemStatus.EXECUTED;
+            _clearPendingSelfCall(id, item);
+            emit Executed(id, ItemKind.SELF_CALL);
+        } else if (mode == SelfCallMode.DISABLE_MODULE) {
+            _advanceKeyEpoch(_moduleKey(_disableTarget));
+        }
+    }
+
+    /// @dev ADR 0024 5.10: inserting the disabled module after `prev` must give back the pre-check list.
+    ///      `success == true` means `prev` pointed at it, so this holds exactly when the new list is the
+    ///      old one minus that module.
+    function _requireExactRemoval(address[] memory list, bytes32 modulesHash) private view {
+        address prev = _disablePrev;
+        address target = _disableTarget;
+        address[] memory restored = new address[](list.length + 1);
+        uint256 j = 0;
+        bool inserted = false;
+        if (prev == SENTINEL_MODULES) {
+            restored[j++] = target;
+            inserted = true;
+        }
+        for (uint256 i = 0; i < list.length; i++) {
+            restored[j++] = list[i];
+            if (!inserted && list[i] == prev) {
+                restored[j++] = target;
+                inserted = true;
+            }
+        }
+        if (!inserted || keccak256(abi.encode(restored)) != _snapModulesHash) {
+            revert ProtectedStateChanged(ProtectedField.MODULES, _snapModulesHash, modulesHash);
+        }
+    }
+
+    /// @dev The fields each timelocked function may change (ADR 0024 5.2), as bits `uint8(field)`;
+    ///      zero for any other selector.
+    function _maskOf(bytes4 selector) private pure returns (uint256) {
+        if (selector == ISafe.enableModule.selector) return _bit(ProtectedField.MODULES);
+        if (selector == ISafe.setFallbackHandler.selector) return _bit(ProtectedField.FALLBACK_HANDLER);
+        if (selector == ISafe.changeThreshold.selector) return _bit(ProtectedField.THRESHOLD);
+        if (selector == ISafe.swapOwner.selector) return _bit(ProtectedField.OWNERS);
+        if (selector == ISafe.addOwnerWithThreshold.selector || selector == ISafe.removeOwner.selector) {
+            return _bit(ProtectedField.OWNERS) | _bit(ProtectedField.THRESHOLD);
+        }
+        return 0;
+    }
+
+    /// @dev I5.16 and ADR 0024 5.10: exact ABI length, and clean high bits in every address word. In all
+    ///      seven functions the address arguments are the leading ones.
+    function _requireCanonical(bytes memory data, bytes4 selector) private pure {
+        (uint256 words, uint256 addressWords) = _argShape(selector);
+        if (data.length != SELECTOR_SIZE + words * ABI_WORD) revert SelfCallNotCanonical(selector);
+        for (uint256 i = 0; i < addressWords; i++) {
+            if (MemoryReader.readUint256(data, SELECTOR_SIZE + i * ABI_WORD) >> ADDRESS_BITS != 0) {
+                revert SelfCallNotCanonical(selector);
+            }
+        }
+    }
+
+    /// @dev (ABI words, leading address words) per function, from the Safe's signatures (ISafe.sol).
+    function _argShape(bytes4 selector) private pure returns (uint256 words, uint256 addressWords) {
+        if (selector == ISafe.enableModule.selector || selector == ISafe.setFallbackHandler.selector) return (1, 1);
+        if (selector == ISafe.changeThreshold.selector) return (1, 0);
+        if (selector == ISafe.addOwnerWithThreshold.selector) return (2, 1);
+        if (selector == ISafe.disableModule.selector) return (2, 2);
+        if (selector == ISafe.removeOwner.selector) return (3, 2);
+        return (3, 3); // swapOwner
+    }
+
+    /// @dev Address argument `index`. Callers have checked the encoding is canonical.
+    function _addressWord(bytes memory data, uint256 index) private pure returns (address) {
+        return address(uint160(MemoryReader.readUint256(data, SELECTOR_SIZE + index * ABI_WORD)));
+    }
+
+    function _moduleKey(address module) private pure returns (bytes32) {
+        return keccak256(abi.encode(MODULE_KEY, module));
+    }
+
+    function _clearPendingSelfCall(bytes32 id, Item storage item) private {
+        if (item.kind != ItemKind.SELF_CALL) return;
+        if (_pendingSelfCalls[item.payloadHash] == id) delete _pendingSelfCalls[item.payloadHash];
+    }
+
+    /// @dev The first 4 bytes, zero-padded when `data` is shorter (as `_rejectCallToGuard` reports).
+    function _selectorOf(bytes memory data) private pure returns (bytes4) {
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return bytes4(data); // intended: first 4 bytes = selector, zero-padded
+    }
+
+    function _bit(ProtectedField field) private pure returns (uint256) {
+        return uint256(1) << uint8(field);
+    }
+
+    function _compareField(uint256 mask, ProtectedField field, bytes32 beforeValue, bytes32 afterValue) private pure {
+        if (mask & _bit(field) == 0) _requireUnchanged(field, beforeValue, afterValue);
     }
 
     /// @dev Step 9 (ADR 0020). Safe to read through the Safe's getters: step 8 has just confirmed the
@@ -572,7 +818,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _snapGuard = SafeSlots.word(SAFE, SafeSlots.GUARD_SLOT);
         _snapModuleGuard = SafeSlots.word(SAFE, SafeSlots.MODULE_GUARD_SLOT);
         _snapFallbackHandler = SafeSlots.word(SAFE, SafeSlots.FALLBACK_HANDLER_SLOT);
-        _snapModulesHash = SafeSlots.modulesHash(SAFE);
+        (_snapModulesHash, _snapModuleCount) = SafeSlots.modulesHashAndCount(SAFE);
         _snapOwnersHash = SafeSlots.ownersHash(SAFE);
         _snapThreshold = SafeSlots.threshold(SAFE);
     }
@@ -585,6 +831,12 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _snapModulesHash = bytes32(0);
         _snapOwnersHash = bytes32(0);
         _snapThreshold = 0;
+        _snapModuleCount = 0;
+        _selfCallMode = SelfCallMode.NONE;
+        _selfCallItem = bytes32(0);
+        _selfCallMask = 0;
+        _disablePrev = address(0);
+        _disableTarget = address(0);
     }
 
     function _consumeEscape(bytes32 id) private {
@@ -617,6 +869,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     function _delay(ItemKind kind) private pure returns (uint256) {
         if (kind == ItemKind.ESCAPE) return ESCAPE_DELAY;
         if (kind == ItemKind.GUARDIAN_CHANGE) return GUARDIAN_DELAY;
+        if (kind == ItemKind.SELF_CALL) return ESCAPE_DELAY; // ADR 0016: the 72h escape class
         return CONFIG_DELAY;
     }
 

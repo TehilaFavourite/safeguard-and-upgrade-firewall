@@ -10,6 +10,8 @@ import {FirewallTestBase} from "../base/FirewallTestBase.sol";
 import {LocalSafe} from "../base/LocalSafe.t.sol";
 import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
 import {BatchEncoding} from "../helpers/BatchEncoding.sol";
+import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol";
+import {PostCheckOnlyGuard} from "../harness/SeamGuards.sol";
 
 /// @notice I3.9-I3.11, D2, D4 and "no fast paths inside a batch": batches through the real guard on a
 ///         real Safe (ADR 0003, ADR 0018).
@@ -137,6 +139,37 @@ abstract contract BatchPolicyTest is FirewallTestBase {
 
     // ---------------------------------------------------------------- no fast paths inside a batch
 
+    /// @dev Flipped in Phase 5 (was test_Batch_OnlyCancellationShapedEntryPasses): a cancellation-shaped
+    ///      entry is a self-call inside a batch, which I5.7 rejects at the pre-check. R2 is top-level only.
+    function test_Batch_OnlyCancellationShapedEntryRejected() public {
+        uint256 n = safe.nonce();
+        _execBatchExpectRevert(
+            BatchEncoding.call(address(safe), 0, ""),
+            abi.encodeWithSelector(ISafeFirewallGuard.SelfCallNotAllowed.selector, bytes4(0))
+        );
+        assertEq(safe.nonce(), n);
+    }
+}
+
+/// @notice "No fast paths inside a batch", isolated on the post-check. Moved here in Phase 5: the real
+///         guard now rejects every self-call entry at the pre-check (I5.7), so only a guard without the
+///         `_checkCall` seam lets the batch reach the post-check, where a leaked R2 marker would show.
+abstract contract BatchPolicyPostOnlyTest is FirewallTestBase {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        virtual
+        override
+        returns (SafeFirewallGuardHarness)
+    {
+        return new PostCheckOnlyGuard(config);
+    }
+
+    function _execBatchExpectRevert(bytes memory packed, bytes memory revertData) internal {
+        _execSignedExpectRevert(
+            infra.multiSendCallOnly, 0, BatchEncoding.wrap(packed), Enum.Operation.DelegateCall, revertData
+        );
+    }
+
     /// @dev A cancellation-shaped inner entry (to == SAFE, value 0, empty data) must not set the
     ///      cancellation marker. If it did, the post-check would be skipped and the protected change in
     ///      the next entry would persist. Escape-shaped entries get the same test in Phase 4.
@@ -164,20 +197,6 @@ abstract contract BatchPolicyTest is FirewallTestBase {
             _changed(ISafeFirewallGuard.ProtectedField.FALLBACK_HANDLER, _b32(infra.fallbackHandler), _b32(newHandler))
         );
     }
-
-    /// @dev Regression: a batch made only of cancellation-shaped entries runs the normal path and passes.
-    function test_Batch_OnlyCancellationShapedEntryPasses() public {
-        uint256 n = safe.nonce();
-        assertTrue(
-            _execSigned(
-                infra.multiSendCallOnly,
-                0,
-                BatchEncoding.wrap(BatchEncoding.call(address(safe), 0, "")),
-                Enum.Operation.DelegateCall
-            )
-        );
-        assertEq(safe.nonce(), n + 1);
-    }
 }
 
 contract BatchPolicyUnitTest is BatchPolicyTest, LocalSafe {
@@ -190,5 +209,26 @@ contract BatchPolicyUnitTest is BatchPolicyTest, LocalSafe {
 contract BatchPolicyForkTest is BatchPolicyTest, FeatureForkSafe {
     function setUp() public override(BatchPolicyTest, FirewallTestBase) {
         BatchPolicyTest.setUp();
+    }
+}
+
+contract BatchPolicyPostOnlyUnitTest is BatchPolicyPostOnlyTest, LocalSafe {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        override(BatchPolicyPostOnlyTest, FirewallTestBase)
+        returns (SafeFirewallGuardHarness)
+    {
+        return BatchPolicyPostOnlyTest._newGuard(config);
+    }
+}
+
+/// forge-config: default.fuzz.runs = 64
+contract BatchPolicyPostOnlyForkTest is BatchPolicyPostOnlyTest, FeatureForkSafe {
+    function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
+        internal
+        override(BatchPolicyPostOnlyTest, FirewallTestBase)
+        returns (SafeFirewallGuardHarness)
+    {
+        return BatchPolicyPostOnlyTest._newGuard(config);
     }
 }
