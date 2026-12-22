@@ -174,15 +174,57 @@ variants): 170 tests.
 
 ## Phase 5: self-call policy and module parity
 
-| ID | Requirement | Source | Tests |
+Invariants approved 2026-12-22 and listed in ADR 0024. All suites run in both variants. The S-rows
+of the earlier plan are mapped in the Trace column. Tests are in `test/unit/SelfCall.t.sol` unless a
+file is named.
+
+| ID | Requirement | Trace | Tests |
 |---|---|---|---|
-| S1 | Timelocked self-calls only as matured items | ADR 0016 | Per function: `test_SelfCall_<Fn>_RevertsWithoutItem` and `test_SelfCall_<Fn>_SucceedsWithMaturedItem`, for `EnableModule`, `SetFallbackHandler`, `ChangeThresholdRaise`, `ChangeThresholdLower`, `AddOwnerWithThreshold`, `RemoveOwner`, `SwapOwner` |
-| S2 | `disableModule` is immediate, and the post-check accepts exactly that removal | ADR 0016 | `test_SelfCall_DisableModuleImmediate`, `test_PostCheck_DisableModuleAcceptsExactRemoval`, `test_PostCheck_DisableModulePlusOtherListChangeReverts` |
-| S2b | Timelocked self-calls use the 72h class | ADR 0016 | `test_Delays_SelfCallsUseEscapeClass72h` |
-| S2c | The threshold-raise freeze is prevented | ADR 0016; threat model §3.5 | `test_SelfCall_ThresholdRaiseToNofNIsTimelocked`, `test_Guardian_CancelsQueuedThresholdRaise` |
-| S3 | Post-check accepts only the authorized change | spec Post-check | `test_PostCheck_AuthorizedOwnerChangeAccepted`, `test_PostCheck_ChangeBeyondItemReverts` |
-| S4 | Module parity: same pipeline, shared counters | threat model §3.3 | `test_ModulePath_SamePolicyOutcomeAsSigned` (table-driven over representative calls), `test_ModulePath_SharesOutflowBucket` |
-| S5 | A module cannot clear the module guard | Step 3 quiz; ADR 0001 | `test_ModulePath_SetModuleGuardZeroRejected` |
+| I5.1 | Timelocked self-calls pass only with a matured item matching `keccak256(data)` | ADR 0024 5.1; S1 | Per function: `test_SelfCall_<Fn>_RevertsWithoutItem` for `EnableModule`, `SetFallbackHandler`, `ChangeThresholdRaise`, `ChangeThresholdLower`, `AddOwnerWithThreshold`, `RemoveOwner`, `SwapOwner`; `test_SelfCall_NotMaturedReverts`, `test_SelfCall_ExpiredReverts`, `test_SelfCall_OtherCalldataThanItemReverts` |
+| I5.2 | Top-level signed `Call`, value 0; consumed only on success | 5.1; S1 | Per function: `test_SelfCall_<Fn>_SucceedsWithMaturedItem` (same seven); `test_SelfCall_ExecuteTwiceReverts`, `test_SelfCall_StalePrevFailsAndStaysQueued`, `test_SelfCall_StalePrevWithZeroSafeTxGasReverts`, `test_SelfCall_DelegatecallWithMaturedItemRejected`, `test_SelfCall_ValueWithMaturedItemRejected` |
+| I5.3 | `queueSelfCall` signed path only, permitted at step 7; one pending item per calldata | 5.1 | `test_QueueSelfCall_QueuesWithEvent`, `test_QueueSelfCall_OnePendingPerCalldata`, `test_QueueSelfCall_AgainAfterCancelGetsNewId`, `test_QueueSelfCall_AgainAfterExpiryGetsNewId`, `testFuzz_QueueSelfCall_DirectCallFromNonSafeReverts`, `test_QueueSelfCall_InsideBatchRejected`; `GuardCall.t.sol`: closed list now six selectors |
+| I5.4 | 72h class; signers and guardian cancel | 5.1; S2b | `test_Delays_SelfCallsUseEscapeClass72h`, `test_SelfCall_SignersCancel`, `test_SelfCall_GuardianCancels` |
+| I5.5 | Field mask | 5.2; S3 | `test_PostCheck_AuthorizedOwnerChangeAccepted`; `test_PostCheck_ChangeBeyondItemReverts_<Fn>` for `EnableModule`, `ChangeThreshold`, `AddOwnerWithThreshold`, `RemoveOwner`, `SwapOwner`, `SetFallbackHandler` (the foreign change is simulated with `vm.mockCalls`, because no real v1.5.0 setter changes a second field; `vm.expectCall` pins one read per hook); failure rule (ADR 0024 5.9): `test_PostCheck_FailedItemRequiresFullComparison` |
+| I5.6 | `disableModule` immediate, canonical, exact after-values on success, full comparison on failure | 5.2, 5.4, 5.9, 5.10; S2 | `test_SelfCall_DisableModuleImmediate`, `test_PostCheck_DisableModuleAcceptsExactRemoval`, `test_PostCheck_DisableHeadModuleAcceptsExactRemoval` (prev = sentinel), `test_PostCheck_DisableModulePlusOtherListChangeReverts` (`vm.mockCalls` and `vm.expectCall`, as I5.5), `test_PostCheck_FailedDisableModuleRequiresFullComparison`, `test_SelfCall_DisableModuleDirtyModuleRejected`, `test_SelfCall_DisableModuleDirtyPrevRejected`, `test_SelfCall_DisableModuleWrongLengthRejected` |
+| I5.7 | Every self-call in a batch rejected; `to == 0` counts | 5.1, 5.6 | `SelfCallBatch*`: `test_Batch_SelfCallEntryRejected`, `test_Batch_ZeroToSelfCallEntryRejected`, `test_Batch_MaturedItemEntryRejected`, `test_Batch_DisableModuleEntryRejected`, `test_Batch_ValueToSafeEntryRejected`; flipped: `test_Batch_OnlyCancellationShapedEntryRejected`, `test_Delegatecall_BatchInnerSelfCallRejectedAtPreCheck`, `test_Escape_ShapedInnerBatchEntryRejectedAtPreCheck` |
+| I5.8 | `setGuard` / `setModuleGuard` without a pending escape rejected at the pre-check | Consequences; ADR 0014 | `test_SelfCall_SetGuardWithoutEscapeRejected`, `test_SelfCall_SetModuleGuardWithoutEscapeRejected`; flipped: `test_Escape_MarkExpiredClearsPendingTarget`, `test_Escape_DirtyAddressArgumentRejectedAtPreCheck` |
+| I5.9 | Every other self-call rejected; any `value > 0` to `SAFE` rejected | 5.3 | `testFuzz_SelfCall_OtherSelectorRejected`, `test_SelfCall_ListedSafeFunctionsRejected` (`setup`, `simulateAndRevert`, `approveHash`, `execTransaction`, a view), `test_SelfCall_ShortCalldataRejected`, `testFuzz_SelfCall_ValueToSafeRejected`, `test_SelfCall_EmptyValueZeroStillCancels` |
+| I5.10 | `count + 1 <= 16` at queue and at execute | 5.5 | `SelfCallModuleLimit*`: `test_QueueSelfCall_EnableModuleAtMaxRejected`, `test_SelfCall_SecondEnableModuleOverMaxRejectedAtExecute` |
+| I5.11 | Module parity; `disableModule` exception | 5.4; S4 | `test_ModulePath_SamePolicyOutcomeAsSigned` (table-driven), `test_ModulePath_DisableModuleRejected`. ⏸ `test_ModulePath_SharesOutflowBucket` waits for Phase 7 (no buckets yet) |
+| I5.12 | Modules can't queue, cancel or execute self-call items | 5.1; ADR 0023 D2 | `test_ModulePath_CannotQueueSelfCall`, `test_ModulePath_CannotCancelSelfCallItem`, `test_ModulePath_CannotExecuteMaturedSelfCallItem` |
+| I5.13 | A module can't clear the module guard | S5; ADR 0001 | `test_ModulePath_SetModuleGuardZeroRejected`; flipped: `test_Escape_ModulePathCannotExecuteMaturedItem` |
+| I5.14 | Threshold-raise freeze prevented | S2c; threat model §3.5 | `test_SelfCall_ThresholdRaiseToNofNIsTimelocked`, `test_Guardian_CancelsQueuedThresholdRaise` |
+| I5.15 | `_checkCall` seam on top-level calls and every batch entry | 5.6 | `SelfCallSeam*`: `test_Seam_PostCheckOnlyGuardSkipsSelfCallRule`, `test_Seam_BatchEntriesUseTheSeam`; `script/check-seam-overrides.sh` checks `_checkCall`. Moved to `PostCheckOnlyGuard` suites: see the Phase 5 red check |
+| I5.16 | Canonical encoding at queue | 5.1 | `InterfaceIds.t.sol`: `test_InterfaceIds_SelfCallSelectorsMatchSafe`; `test_QueueSelfCall_SelectorNotTimelockedRejected`, `test_QueueSelfCall_WrongLengthRejected`, `testFuzz_QueueSelfCall_DirtyAddressWordRejected`, `test_SelfCall_DirtyCalldataDoesNotMatchCleanItem`, `test_SelfCall_DirtyAddressWordBehaviourBySafeBuild` (characterization: the mainnet v1.5.0 singleton truncates, the local build rejects) |
+| I5.17 | A successful `disableModule(m)` supersedes a pending `enableModule(m)`; a failed one advances nothing | 5.7, 5.8; ADR 0023 D6 | `test_SelfCall_DisableModuleSupersedesPendingEnableModule`, `test_SelfCall_DisableModuleLeavesOtherModulesItems`, `test_SelfCall_FailedDisableModuleDoesNotAdvanceEpoch` |
+
+**Phase 5 red check** (2026-12-22, forge 1.8.5, Phase 4 code plus compile-only stubs: the interface
+additions, `queueSelfCall` reverting, `pendingSelfCall` returning zero, and the seam renamed to
+`_checkCall` with its Phase 4 body; both variants with `-j 1`): unit 293 tests, 226 passed and 67
+failed; fork 256 tests, 189 passed and 67 failed; 0 skipped. Every test outside the Phase 5 set passes.
+- **67 failed in each variant**: 60 new Phase 5 tests, 6 flipped tests and 1 new GuardCall test. The
+  failure reasons are the missing behaviour: `GuardCallRejected(queueSelfCall)`, a post-check
+  `ProtectedStateChanged` instead of the pre-check error, the stub's empty revert, or no revert.
+- **7 new tests pass** on Phase 4. They are regressions and near-misses that already hold:
+  `test_QueueSelfCall_InsideBatchRejected`, `test_ModulePath_CannotQueueSelfCall`,
+  `test_ModulePath_SamePolicyOutcomeAsSigned`, `test_SelfCall_EmptyValueZeroStillCancels`,
+  `test_SelfCall_DirtyAddressWordBehaviourBySafeBuild` (characterization), and the two
+  `SelfCallSeam` tests.
+- **Flipped from post-check to pre-check** (6): `test_Batch_OnlyCancellationShapedEntryPasses` →
+  `test_Batch_OnlyCancellationShapedEntryRejected`; `test_Delegatecall_InterimBatchInnerCallCaughtOnlyByPostCheck`
+  → `test_Delegatecall_BatchInnerSelfCallRejectedAtPreCheck`; `test_Escape_MarkExpiredClearsPendingTarget`;
+  `test_Escape_DirtyAddressArgumentGetsNoFastPath` → `test_Escape_DirtyAddressArgumentRejectedAtPreCheck`;
+  `test_Escape_ModulePathCannotExecuteMaturedItem`; `test_Escape_ShapedInnerBatchEntryGetsNoFastPath` →
+  `test_Escape_ShapedInnerBatchEntryRejectedAtPreCheck`.
+- **Moved to `PostCheckOnlyGuard`** (11, unchanged and passing): from `ProtectedStateTest` to
+  `ProtectedStatePostOnlyTest`: `test_PostCheck_GuardSlotChangeReverts`,
+  `test_PostCheck_ModuleGuardSlotChangeReverts`, `test_PostCheck_FallbackHandlerChangeReverts`,
+  `test_PostCheck_ModuleListChangeReverts`, `test_PostCheck_OwnersChangeReverts`,
+  `test_PostCheck_ThresholdChangeReverts`, `test_PostCheck_ModulePathFallbackHandlerChangeReverts`;
+  to the new `BatchPolicyPostOnlyTest`: `test_Batch_CancellationShapedEntryGetsNoFastPath`,
+  `test_Batch_ZeroToCancellationShapedEntryGetsNoFastPath`; to the new `CancellationPostOnlyTest`:
+  `test_Cancellation_MarkerDoesNotLeakToNextExecution`; to the new `EscapePostOnlyTest`:
+  `test_Escape_FastReturnMarkerDoesNotLeak`.
 
 ## Phase 6: allowlist
 

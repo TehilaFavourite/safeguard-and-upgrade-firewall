@@ -38,7 +38,8 @@ the item (B, which needs CALL and an ADR to allow it).
   the guardian (`guardianCancel`, ADR 0016), and they use the 72h class (ADR 0016).
 
 **I5.16: canonical encoding at queue time.** `queueSelfCall(data)` reverts unless:
-- the selector is one of the seven timelocked functions in ADR 0016's table;
+- the selector is one of the six timelocked functions in ADR 0016's table (corrected from "seven"
+  on 2026-12-22: the table has six selectors; test-plan I5.1 has two `changeThreshold` test cases);
 - `data` has exactly the ABI length for that selector;
 - every address word has clean high bits.
 
@@ -105,6 +106,85 @@ are not counted. A second item that would exceed the limit fails closed at execu
 rule, and it runs for top-level calls and for each batch entry. `PostCheckOnlyGuard` overrides it,
 so post-check tests still isolate the post-check. `script/check-seam-overrides.sh` is updated to
 the new name.
+
+### 5.7 `disableModule` supersedes a pending `enableModule` of the same module (owner, 2026-12-22)
+
+**Decision:** an immediate `disableModule(m)` advances the key epoch for module `m` (ADR 0023 D6),
+so every pending `enableModule(m)` item becomes unexecutable (`ItemSuperseded`). This is the P1
+rule that a power-reducing change cancels pending power-adding changes to the same key. Each
+`enableModule(m)` item is queued under module `m`'s key for this reason.
+
+### 5.8 When `disableModule(m)` advances the epoch (owner, 2026-12-22, was 5.Q1)
+
+**Decision:** in the post-hook, only when `success == true`. A failed `disableModule` (for example a
+wrong `prev`, GS103, with `safeTxGas > 0`) advances nothing and emits no `KeyEpochAdvanced`.
+**Owner's rationale:** events must match on-chain state; the alert bot must never report a module as
+removed while it is still enabled.
+
+### 5.9 Failed executions get the full comparison (owner, 2026-12-22, was 5.Q2)
+
+**Decision, a rule for every item class:** when `success == false`, every protected field must be
+unchanged (the full comparison). Field masks (5.2) and exact after-values (`disableModule`) apply
+only when `success == true`. Nothing ran, so nothing may have changed.
+- Applies to timelocked self-call items and to `disableModule`.
+- **Escape items: open (5.Q6).** R1 takes no snapshot and skips the comparison by design (ADR 0014,
+  I4.9), so applying this rule to escape items would change ADR 0014.
+
+### 5.10 `disableModule` calldata is canonical (owner, 2026-12-22, was 5.Q3)
+
+**Decision:** at the pre-check, `disableModule` calldata must be exactly 68 bytes, and both address
+words (`prev` and `m`) must have clean high bits; otherwise `SelfCallNotCanonical(selector)`. The
+same rule as I5.16, because `disableModule` is immediate and unreviewed, and the mainnet singleton
+truncates dirty words.
+
+**How the exact after-value is checked:** the pre-check records only the module-list hash. On
+success, the post-check inserts `m` after `prev` into the list it reads and requires the result to
+hash to the pre-check value. Because `success == true` means `prev` pointed at `m`, this holds exactly
+when the new list is the old list minus `m`, and it needs one list read per hook. A mismatch reports
+`ProtectedStateChanged(MODULES, preCheckHash, postCheckHash)`, like any other field.
+
+### 5.11 Item keys (owner, 2026-12-22, was 5.Q4)
+
+**Decision:** every self-call item's key is `keccak256(data)`, except `enableModule(m)`, whose key is
+module `m` (needed for 5.7). **Considered and deferred:** one key per protected field (OWNERS,
+THRESHOLD, FALLBACK_HANDLER). Any future rule that a reduction supersedes pending raises for owners,
+threshold or the fallback handler must change these keys at the same time.
+
+### 5.12 One `disableModule` per transaction (owner, 2026-12-22, was 5.Q5)
+
+**Decision:** "top-level only" already means one per Safe transaction. There is no transient counter
+across several `execTransaction` calls in one Ethereum transaction.
+
+### 5.13 The module path and the Safe (owner, 2026-12-22)
+
+**Rule:** on the module path, every call to `SAFE` is rejected with `SelfCallNotAllowed(selector)`,
+before any item lookup. Derived from ADR 0023 D2 (items run only as the Safe's own signed
+transaction), 5.3 (every other self-call), 5.4 (`disableModule` rejected on the module path) and
+ADR 0014 (no escape on the module path).
+
+## Invariants (owner-approved 2026-12-22)
+
+Tests and the trace to the decisions above are in `docs/test-plan.md` (Phase 5).
+
+| ID | Invariant | Trace |
+|---|---|---|
+| I5.1 | A timelocked self-call (one of the six selectors) passes the pre-check only if a matured, unexpired, current-epoch item matches `keccak256(data)` exactly | 5.1; S1 |
+| I5.2 | A matching item runs only as one top-level signed `Call` to `SAFE` with value 0. It is consumed in the post-hook only on success; on failure (for example a stale `prev`) it stays QUEUED | 5.1; S1 |
+| I5.3 | `queueSelfCall(data)` is signed-path only and on the ADR 0018 permitted list; one pending item per exact calldata | 5.1 |
+| I5.4 | Self-call items use the 72h class; signers (`cancel`) and the guardian (`guardianCancel`) can cancel them | 5.1; S2b |
+| I5.5 | Field mask: on success, a matured timelocked item may change only its function's fields; on failure, the full comparison | 5.2, 5.9; S3 |
+| I5.6 | `disableModule` is immediate on the signed path, top-level only, with canonical calldata; on success the post-check requires exactly the pre-check module list minus that module, and on failure the full comparison | 5.2, 5.4, 5.9, 5.10; S2 |
+| I5.7 | Every self-call inside a batch is rejected at the pre-check. An entry with `to == 0` is normalized to `SAFE` and counts as a self-call, so it gets the same rejection | 5.1 (top-level only), 5.6 |
+| I5.8 | `setGuard` / `setModuleGuard` with no matching pending escape are rejected at the pre-check | Consequences; ADR 0014 |
+| I5.9 | Every other self-call is rejected with `SelfCallNotAllowed(selector)`: other selectors (views and fallback-routed included) and 1-3 byte calldata. Any `value > 0` to `SAFE` is rejected, whatever the calldata. The empty-calldata, value-0 top-level call stays R2 | 5.3 |
+| I5.10 | `enableModule` requires `count + 1 <= 16` at queue and at execute; pending items are not counted | 5.5 |
+| I5.11 | Module-path parity: the module path runs the same pipeline as the signed path. Documented exception: `disableModule` is rejected on the module path | 5.4; S4 |
+| I5.12 | Modules can't queue, cancel or execute self-call items; every module-path call to `SAFE` is rejected before any item lookup | 5.1, 5.13; ADR 0023 D2 |
+| I5.13 | A module can't clear the module guard | S5; ADR 0001 |
+| I5.14 | The threshold-raise freeze is prevented: a raise (including to N-of-N) is timelocked and the guardian can cancel it | S2c; threat model §3.5 |
+| I5.15 | The `_checkCall` seam carries the delegatecall and self-call rules, runs for top-level calls and every batch entry, and is overridden only by test guards (`PostCheckOnlyGuard`); the seam gate checks the new name | 5.6 |
+| I5.16 | Canonical encoding at queue: the selector is one of the six, `data` has the exact ABI length, every address word is clean | 5.1 |
+| I5.17 | A successful `disableModule(m)` advances module `m`'s key epoch in the post-hook, superseding any pending `enableModule(m)`; a failed one advances nothing | 5.7, 5.8; ADR 0023 D6 |
 
 ## Consequences
 

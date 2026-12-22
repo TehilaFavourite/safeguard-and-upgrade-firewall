@@ -48,8 +48,10 @@ above that) (ADR 0005).
    trailing bytes, operation byte must be `0`. Normalize `to = 0` to the Safe. Empty batches are
    rejected (ADR 0003).
 4. **Self-calls** (ADR 0016, ADR 0024), in the `_checkCall` seam:
-   - `disableModule` is immediate on the signed path only: top-level, one per transaction. It is
-     rejected on the module path;
+   - `disableModule` is immediate on the signed path only: top-level (so one per Safe transaction),
+     canonical calldata (exactly 68 bytes, clean `prev` and `m` words). It is rejected on the module
+     path. On success it advances the key epoch for that module in the post-hook, superseding any
+     pending `enableModule` of it (I5.17, ADR 0024 5.7, 5.8, 5.10);
    - `enableModule`, `setFallbackHandler`, `changeThreshold`, `addOwnerWithThreshold`,
      `removeOwner` and `swapOwner` are allowed only as matured timelock items. The signers sign the
      exact calldata, which is matched by `keccak256(data)`. Top-level only, consumed on success;
@@ -57,8 +59,11 @@ above that) (ADR 0005).
      `setModuleGuard(x)` first, and `setGuard(x)` only once the module guard slot equals `x`.
      Otherwise they are rejected at the pre-check;
    - **every other self-call is rejected** (`SelfCallNotAllowed`): other selectors, views
-     included; 1-3 byte calldata; and any `value > 0` to `SAFE`. `SAFE` is never an allowlist
-     target.
+     included; 1-3 byte calldata; and any `value > 0` to `SAFE`, whatever the calldata (I5.9).
+     `SAFE` is never an allowlist target;
+   - **every self-call inside a batch is rejected.** An entry with `to == 0` is normalized to
+     `SAFE` and counts as a self-call (I5.7);
+   - **on the module path every call to `SAFE` is rejected**, before any item lookup (ADR 0024 5.13).
 5. **Allowlist** (ADR 0017, 0018):
    - selector entries are (target, selector, allowValue), deny by default, and apply only when
      calldata is at least 4 bytes;
@@ -87,9 +92,10 @@ above that) (ADR 0005).
 - **Read order (ADR 0020):** the singleton is read via the proxy's `masterCopy()` and compared
   first. The other fields are read through the Safe's getters only after that.
 - **Module list:** at most `MAX_MODULES = 16`; above that, `TooManyModules`.
-- **Authorized self-calls (ADR 0024):** a matured timelocked item may change only its function's
-  fields (field mask). `disableModule` must produce exactly the pre-check module list minus that
-  module.
+- **Authorized self-calls (ADR 0024):** when `success == true`, a matured timelocked item may change
+  only its function's fields (field mask), and `disableModule` must produce exactly the pre-check
+  module list minus that module. When `success == false`, every protected field must be unchanged
+  (5.9). Item keys: `keccak256(data)`, except `enableModule(m)`, keyed by module `m` (5.11).
 - **R2 cancellation:** skips the comparison.
 - **Outflow:** if `success == true`, check the per-token totals (passed from the pre-check through
   transient storage) against the bucket level, then debit. Revert if a total exceeds the level
@@ -125,7 +131,8 @@ above that) (ADR 0005).
 - **Cap changes:** settle the bucket at the old rate first. Raising keeps the level and is
   timelocked (48h). Lowering clamps the level and is immediate through the signed path (ADR 0012).
 - **Opposite pending changes:** a power-reducing change to a key (a token's cap, a proxy's
-  withdrawal period) cancels every pending power-adding change to that same key (ADR 0011, 0012).
+  withdrawal period, a module) cancels every pending power-adding change to that same key (ADR 0011,
+  0012). `disableModule(m)` supersedes a pending `enableModule(m)` (I5.17, ADR 0024 5.7).
 
 - **Singleton migration** (ADR 0015): one top-level `DelegateCall`, timelocked at the escape-class
   delay (72h).
@@ -135,7 +142,7 @@ above that) (ADR 0005).
     point at this guard.
 - **Timelocked self-calls** (owners, threshold, `enableModule`, fallback handler) use the 72h
   escape class (ADR 0016). They are queued with `queueSelfCall(data)`, which reverts unless the
-  selector is one of the seven, the length is exact, and every address word is clean (I5.16,
+  selector is one of the six, the length is exact, and every address word is clean (I5.16,
   ADR 0024). One pending item per exact calldata. `enableModule` requires `count + 1 <= 16` at
   queue and at execute. Signers and the guardian can cancel. A stale `prev` pointer makes an item
   fail and stay unused; the signers queue a fresh one.
@@ -168,7 +175,27 @@ Guard + factory, install checker, alert bot, Bybit fork demo, runbook.
 
 ## Open v1 items (decide before writing tests)
 
-None open.
+Open 2026-12-22 (Phase 5):
+- **5.Q6** Whether the failure rule (ADR 0024 5.9) applies to escape items. R1 takes no snapshot
+  and skips the comparison (ADR 0014, I4.9), so applying it would change ADR 0014.
+
+Open 2026-12-22 (Phase 6):
+- **6.Q1** The shape of the parameter constraints in an allowlist entry (pipeline step 5, "entries
+  constrain free parameters").
+- **6.Q2** How a batch entry's full calldata reaches `_checkCall`. Today the seam gets only the
+  first 4 bytes.
+- **6.Q3** Whether a change to an existing entry that narrows it is immediate (P1) or a timelocked
+  replace, and the key epoch of allowlist items (ADR 0023 D6).
+- **6.Q4** Which targets can never be allowlisted or be value recipients, beyond `SAFE` and `GUARD`.
+
+Resolved 2026-12-22 (Phase 5 implementation questions, ADR 0024 5.8-5.13): the epoch advances in the
+post-hook on success only; failed executions get the full comparison (self-call items and
+`disableModule`); `disableModule` calldata is canonical; item keys are `keccak256(data)` except
+`enableModule(m)`; no per-transaction counter; every module-path call to `SAFE` is rejected.
+
+Resolved 2026-12-22 (Phase 5 invariants, ADR 0024): I5.1-I5.17 approved and listed in ADR 0024;
+six timelocked selectors, not seven; I5.7 covers `to == 0` batch entries; I5.9 covers any
+`value > 0` to `SAFE`; new I5.17 (decision 5.7).
 
 Resolved 2026-10-22 (Phase 5, ADR 0024):
 - **5.1** The signers sign the exact self-call, matched by `keccak256(data)`; one pending item per
