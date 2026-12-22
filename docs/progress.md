@@ -3,7 +3,7 @@
 Resume from this file. Sources of truth: `docs/engineering-principles.md`, `docs/build-plan.md`,
 `docs/v1-spec.md`, `docs/test-plan.md`, `docs/threat-model.md`, `docs/adr/`.
 
-Last updated: 2026-12-22 (Phase 7 done, uncommitted; stopped before Phase 8 on the budget rule, B.Q1).
+Last updated: 2026-12-22 (Phase 8 done, uncommitted; Phase 9 questions sent).
 
 ## Phase status
 
@@ -19,9 +19,10 @@ Last updated: 2026-12-22 (Phase 7 done, uncommitted; stopped before Phase 8 on t
 | GuardPolicy split (ADR 0026) | Done (`1001824`) |
 | Consolidation + exact-call generalisation (ADR 0026) | Done |
 | 6. Allowlist | Done (pushed) |
-| 7. Outflows | Done, uncommitted (7.Q5 A, lever 2 applied). Guard 21,046 B |
-| 8. Proxy upgrades | Blocked on B.Q1: the projection is over 23,500 B after levers 1 and 2 |
-| 9-13 | Not started |
+| 7. Outflows | Done (`c2276ce`, pushed). Guard 21,046 B |
+| 8. Proxy upgrades and migration | Done (uncommitted). Guard 23,204 B; migration kept (B.Q1 rule 1) |
+| 9. Install | Invariants and 9.Q questions sent to the owner |
+| 10-13 | Not started |
 
 ## Toolchain
 
@@ -33,34 +34,33 @@ Last updated: 2026-12-22 (Phase 7 done, uncommitted; stopped before Phase 8 on t
 - Byte attribution of a contract (per source node via the source map): run solc 0.8.28 on the
   forge build-info input with `evm.deployedBytecode.generatedSources` selected (method in ADR 0026).
 
-## Last green gates (forge 1.8.5, Phase 7 uncommitted, 2026-12-22)
+## Last green gates (forge 1.8.5, Phase 8 uncommitted, 2026-12-22)
 
 | Gate | Result |
 |---|---|
-| Unit variant | 516/516, 0 skipped |
-| Fork variant | 462/462, 0 skipped |
-| Coverage | 100% lines, statements, branches and functions on every `src/` file (`OutflowMap.sol` 100%) |
+| Unit variant | 587/587, 0 skipped |
+| Fork variant | 530/530, 0 skipped |
+| Coverage | 100% lines, statements, branches and functions on every `src/` file |
 | fmt, build | ok |
-| Sizes | guard runtime **21,046 B** (max 24,000), init 32,457 B; GuardPolicy 9,963 B; factory runtime 1,838 B, init 34,408 B (14,744 B headroom) |
+| Sizes | guard runtime **23,204 B** (max 24,000; 796 B margin), init 36,914 B; GuardPolicy 12,255 B; factory runtime 1,838 B, init 38,865 B (10,287 B headroom) |
 | Opcode gate | guard: 0 CALL/DELEGATECALL/CALLCODE, 14 STATICCALL; GuardPolicy: no calls, storage, transient storage, CREATE or SELFDESTRUCT |
 | Seam gate | ok |
-| Gas snapshot | regenerated (+0.76% overall, mostly fixtures: `_capEth()` in setup, array removals) |
-| Slither | 23 findings, all triaged. **The gate now fails on Slither IR errors**: Slither had silently skipped `_checkAllowed` since Phase 6 (`docs/slither-triage.md` #31) |
+| Gas snapshot | regenerated. An exact-call queue costs about +35k (`_pendingWords` for every exact call); guard deployment about +530k |
+| Slither | 28 findings, all triaged (`docs/slither-triage.md`, Phase 8). #10 resolved, #46 fixed |
 | Halmos ERC-165 | PASS, `paths: 2, bounds: []` |
-| Stripped bytecode hashes | re-baselined in ADR 0022 (Phase 7 outflows) |
-| Mutation check | M7.1-M7.17 all caught. M7.9 needed a new test (`docs/test-plan.md`, Phase 7) |
+| Stripped bytecode hashes | re-baselined in ADR 0022 (Phase 8 upgrades and migration) |
+| Mutation check | M8.1-M8.35 all caught. M8.32 needed a new test (`docs/test-plan.md`, Phase 8) |
 
 ## Open items
 
-- **B.Q1** (`docs/v1-spec.md`): the recalibrated end-of-Phase-8 projection is 22,917-24,398 B after
-  levers 1 and 2 (ADR 0026, "Budget check: Phase 7 boundary"). Over 23,500 B, so stop per the
-  budget rule.
+- Phase 9 questions (9.Q*), sent with the Phase 8 report.
+- The 796 B margin to the 24,000 B gate: any later guard change must be measured against it.
 
 ## Next step
 
-1. The owner runs the Phase 7 commit commands.
-2. The owner answers B.Q1.
-3. Phase 8: design questions and invariants for approval, then tests, red check, implement.
+1. The owner runs the Phase 8 commits.
+2. The owner answers the Phase 9 questions and approves the I-rows.
+3. Phase 9 tests, red check, implementation, gates.
 
 ## Working mode (owner, 2026-12-22)
 
