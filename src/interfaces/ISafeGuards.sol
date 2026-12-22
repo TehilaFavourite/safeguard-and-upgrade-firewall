@@ -4,6 +4,11 @@ pragma solidity 0.8.28;
 import {Enum} from "./Enum.sol";
 import {IERC165} from "./IERC165.sol";
 
+// These declarations match Safe smart account v1.5.0 (LGPL-3.0-only) for ABI compatibility:
+// ITransactionGuard matches lib/safe-smart-account/contracts/base/GuardManager.sol:13-50 and
+// IModuleGuard matches lib/safe-smart-account/contracts/base/ModuleManager.sol:13-39. No Safe
+// implementation code is included. See the Notice section of README.md.
+//
 // The Safe v1.5.0 guard hooks. The Safe only accepts a guard whose `supportsInterface` returns true
 // for these interface ids (GuardManager.sol:72, ModuleManager.sol:259), so every signature here must
 // match the Safe's exactly. test/unit/InterfaceIds.t.sol fails if either id drifts.

@@ -102,3 +102,17 @@ Two jobs run in GitHub Actions:
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Notice
+
+Four interface files in `src/interfaces/` declare types and function signatures that match
+[Safe smart account](https://github.com/safe-global/safe-smart-account) v1.5.0, which is licensed
+LGPL-3.0-only. They match so that the guard is ABI-compatible with the Safe. The files are
+licensed MIT; no Safe implementation code is included.
+
+- `ISafeGuards.sol`: `ITransactionGuard` and `IModuleGuard`, matching
+  `contracts/base/GuardManager.sol:13-50` and `contracts/base/ModuleManager.sol:13-39`.
+- `ISafe.sol`: a subset of the Safe's external functions, matching the signatures in
+  `contracts/interfaces/` at the lines cited in the file.
+- `Enum.sol`: `Enum.Operation`, matching `contracts/libraries/Enum.sol:9-12`.
+- `IERC165.sol`: `supportsInterface`, matching `contracts/interfaces/IERC165.sol:14` (EIP-165).
