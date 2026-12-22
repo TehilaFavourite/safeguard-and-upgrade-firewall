@@ -56,6 +56,19 @@ abstract contract KeysTest is SelfCallTestBase {
         );
     }
 
+    function test_Keys_SpenderAndCap() public {
+        address t = _eoa("t");
+        address s = _eoa("s");
+        assertEq(
+            _key(_queueKind(ISafeFirewallGuard.ItemKind.SPENDER, abi.encode(t, s))),
+            keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.SPENDER, t, s))
+        );
+        assertEq(
+            _key(_queueKind(ISafeFirewallGuard.ItemKind.CAP, abi.encode(t, uint256(1)))),
+            keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.CAP, t))
+        );
+    }
+
     /// @dev One address `x` is a pending module, a pending entry target and a pending recipient.
     ///      Removing it as a recipient advances only the recipient key: the other two items stay live.
     function test_Keys_RecipientRemovalLeavesOtherFamilies() public {
@@ -68,7 +81,9 @@ abstract contract KeysTest is SelfCallTestBase {
             _execSigned(
                 address(guard),
                 0,
-                abi.encodeCall(ISafeFirewallGuard.remove, (ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(x))),
+                abi.encodeCall(
+                    ISafeFirewallGuard.remove, (ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(_one(x)))
+                ),
                 Enum.Operation.Call
             )
         );

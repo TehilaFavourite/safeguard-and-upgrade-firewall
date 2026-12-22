@@ -72,3 +72,26 @@ accepted entry was re-keyed to `GuardFactory.constructor` (same false positive).
 | # | Detector | Location | Status | Reason |
 |---|---|---|---|---|
 | 29-30 | `naming-convention` | `ISafeFirewallGuard.POLICY()`, `SafeFirewallGuard.POLICY()` | Accepted | Getter for the immutable policy address, named like `SAFE()` and `PERMIT2()` (as #5-8). |
+
+## Phase 7 (2026-12-22, Slither 0.11.6)
+
+**A gap in the gate, found and closed.** Slither 0.11.6 couldn't build IR for
+`SafeFirewallGuard._checkAllowed` (since Phase 6) or `_checkOrdinaryCall` (Phase 7): `'Contract'
+object has no attribute 'type'`. Slither logs that error but still reports success, and every
+detector then skips those functions. So **the Phase 6 Slither result didn't cover step 5 of the
+pipeline** (the allowlist check). The cause is in `slithir/convert.py` `propagate_types`: any
+member access named `selector` is taken for a function-selector lookup (`f.selector`), and with a
+library on the left (`CallViewReader.selector(data)`) it reads `.type` on a `Contract`. Phase 7
+surfaced it because `_checkOrdinaryCall`, now blind, is the only caller of `_checkAllowed` and
+`_tokenHeadWords`. Both then looked like dead code, and `ETH` looked unused.
+
+| # | Detector | Location | Status | Reason |
+|---|---|---|---|---|
+| 31 | (Slither IR failure) | `_checkAllowed`, `_checkOrdinaryCall` | **Fixed** | `CallViewReader.selector` was renamed to `selectorOf` (no behaviour change). `script/check-slither.sh` now fails if the Slither log has any `Impossible to generate IR` line. Checked on an export of `HEAD` (Phase 6), where it fails naming `_checkAllowed`. With the fix, the false positives `dead-code` (`_checkAllowed`, `_tokenHeadWords`), `unused-state` (`ETH`) and `uninitialized-state` (`_buckets`) are gone. |
+| 32-33 | `assembly` | `OutflowMap._tload`, `_tstore` | Accepted | The first approved assembly exception (ADR 0005; engineering principles): the keccak-keyed transient map, two one-line `memory-safe` helpers. `test_TransientMap_DoesNotWriteLowSlots` and `test_TransientMap_NoCollisionWithTypedTransientVars` check the layout. Both were mutation-checked: `BASE = 0` fails them. |
+| 34 | `costly-loop` | `SafeFirewallGuard.remove`: `delete _config[keys[i]]` | Accepted | The loop is bounded: `removalKeys` rejects more than 32 items (`ArrayLengthInvalid`). One SSTORE-to-zero per removed item is the work itself, and it gets a refund. |
+| 35 | `cyclomatic-complexity` | `GuardPolicy.removalKeys` (12) | Accepted | One linear, canonical decoder for three array payload shapes. Splitting it per kind would duplicate the offset, count and length checks. Every branch is covered (`check-coverage-complete.sh`). |
+| 36 | `divide-before-multiply` | `BucketMath._refill` | Accepted (intended) | `used = (refill * REFILL_PERIOD + cap - 1) / cap` recovers, rounded up, the time the rounded-down `refill` used, so that the rest carries forward (ADR 0012, Phase 7 amendment). Tested by `testFuzz_Bucket_Any24hWindowAtMost2xCap` (mutation-checked: not advancing the clock fails it) and `testFuzz_Bucket_SmallCapStillRefills`. |
+| 37-38 | `timestamp` | `SafeFirewallGuard.queue`, `queueEscape`: `pending != 0 && _isLive(pending)` | Accepted, as #13-16 | **Correction:** the Phase 6 entries for #13 (`queueEscape`) and #23 (`queue`) said Slither "no longer reports" them, and they were pruned. That came from #31: with one function's IR missing, Slither stopped propagating the timestamp dependence through `_isLive`. The reasoning in #13-16 and #23 applies unchanged. |
+| 39-42 | `uninitialized-local` | `_checkOrdinaryCall.{action,spender,amount}`, `GuardPolicy.removalKeys.itemWords` | **Fixed** | The defaults are now explicit (`TokenAction.NONE`, `address(0)`, `0`; `itemWords = 2` with VALUE_RECIPIENT as the exception), with no behaviour change. |
+| 2-8, 19-22, 29-30 | `naming-convention` | `MULTISEND_CALL_ONLY`, `PERMIT2`, `POLICY` (guard and interface), the four delay constants (interface) | **Pruned** | Lever 2 (ADR 0026 budget rule) removed these getters. The immutables are now `internal` and named `_multiSendCallOnly`, `_permit2` and `_policy`. `SAFE` (#2, #5) and `IGuardFactory.VERSION` stay. |

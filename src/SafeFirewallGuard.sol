@@ -13,35 +13,37 @@ import {MemoryReader} from "./libraries/MemoryReader.sol";
 import {CallViewReader} from "./libraries/CallViewReader.sol";
 import {ItemKeys} from "./libraries/ItemKeys.sol";
 import {ConfigWords} from "./libraries/ConfigWords.sol";
+import {OutflowMap} from "./libraries/OutflowMap.sol";
+import {BucketMath} from "./libraries/BucketMath.sol";
+import {TokenSelectors} from "./libraries/TokenSelectors.sol";
 
 /// @title SafeFirewallGuard
 /// @notice Transaction guard and module guard bound to a single Safe v1.5.0 (ADR 0001, ADR 0007).
-/// @dev Phase 5 scope: the hook prefix, the refund ban, R1 escape, R2 cancellation, calls to the
+/// @dev Phase 7 scope: the hook prefix, the refund ban, R1 escape, R2 cancellation, calls to the
 ///      guard, the expected-singleton check, the delegatecall policy, strict batch decoding, the
-///      protected-state snapshot/compare, the timelock queue with escape and guardian items, and the
-///      self-call policy (ADR 0016, ADR 0024).
-///      ⚠️ Not deployable before Phase 10: the allowlist and caps are not yet in place
+///      protected-state snapshot/compare, the timelock queue, the self-call policy (ADR 0016,
+///      ADR 0024), the allowlist (ADR 0025) and outflow caps (ADR 0004, ADR 0012).
+///      ⚠️ Not deployable before Phase 10: proxy upgrades and the install flow are not yet in place
 ///      (docs/build-plan.md).
 ///      Not upgradeable. Replacement happens only through the escape path (ADR 0014).
 contract SafeFirewallGuard is ISafeFirewallGuard {
     /// @inheritdoc ISafeFirewallGuard
     address public immutable override SAFE;
-    /// @inheritdoc ISafeFirewallGuard
-    address public immutable override MULTISEND_CALL_ONLY;
-    /// @inheritdoc ISafeFirewallGuard
-    address public immutable override PERMIT2;
+    // Lever 2 (ADR 0026 budget rule, 2026-12-22): no getters for the values below. They are fixed
+    // at construction (`FirewallConfig`, which the CREATE2 address commits to) or by ADR 0011, and
+    // config changes are visible from events. `SAFE()` stays: I4.20 reads it from replacement guards.
+    /// @dev The only permitted delegatecall target on the signed path (ADR 0003).
+    address internal immutable _multiSendCallOnly;
+    /// @dev Never an allowed spender or entry target (ADR 0004, ADR 0025 §3).
+    address internal immutable _permit2;
     /// @dev The shared, stateless policy (ADR 0026), reached only by STATICCALL (its functions are
-    ///      `pure`). Never called on the R1 escape or R2 cancellation path.
-    GuardPolicy private immutable _policy;
+    ///      `pure`). Never called on the R1 escape or R2 cancellation path, nor by plain transfers.
+    GuardPolicy internal immutable _policy;
 
-    /// @inheritdoc ISafeFirewallGuard
-    uint256 public constant override ESCAPE_DELAY = 72 hours; // ADR 0011
-    /// @inheritdoc ISafeFirewallGuard
-    uint256 public constant override CONFIG_DELAY = 48 hours; // ADR 0011
-    /// @inheritdoc ISafeFirewallGuard
-    uint256 public constant override GUARDIAN_DELAY = 48 hours; // ADR 0011
-    /// @inheritdoc ISafeFirewallGuard
-    uint256 public constant override EXPIRY_WINDOW = 14 days; // ADR 0011
+    uint256 internal constant ESCAPE_DELAY = 72 hours; // ADR 0011
+    uint256 internal constant CONFIG_DELAY = 48 hours; // ADR 0011
+    uint256 internal constant GUARDIAN_DELAY = 48 hours; // ADR 0011
+    uint256 internal constant EXPIRY_WINDOW = 14 days; // ADR 0011
 
     /// @dev ADR 0019 rejects using a module transaction hash.
     bytes32 private constant NO_MODULE_TX_HASH = bytes32(0);
@@ -52,6 +54,10 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     uint256 private constant SELECTOR_SIZE = 4;
     uint256 private constant ADDRESS_BITS = 160;
     uint256 private constant ABI_WORD = 32;
+    /// @dev Head words GuardPolicy needs to classify a token call (`transferFrom` has three).
+    uint256 private constant TOKEN_HEAD_WORDS = 3;
+    /// @dev ETH's bucket (ADR 0012 amendment).
+    address private constant ETH = address(0);
 
     /// @dev What the pre-check authorized for the post-check (ADR 0024, 5.2).
     enum SelfCallMode {
@@ -74,14 +80,14 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
 
     /// @dev The singleton the Safe must run on (I2.23). Storage: a timelocked migration item
     ///      (ADR 0015, Phase 8) is the only thing that will update it.
-    address private _expectedSingleton;
+    address internal _expectedSingleton;
     /// @dev The cancel-only guardian (ADR 0008, ADR 0023 D5).
-    address private _guardian;
+    address internal _guardian;
     /// @dev Makes item ids unique, so the same action can be queued again (ADR 0023, D1).
     uint256 private _queueNonce;
 
     mapping(bytes32 id => Item) private _items;
-    mapping(bytes32 key => uint64) private _keyEpochs;
+    mapping(bytes32 key => uint64) internal _keyEpochs;
     mapping(bytes32 id => EscapeTarget) private _escapes;
     /// @dev The queued escape item per target. Internal only so the test harness can read it
     ///      (ADR 0026, S.Q1: the per-kind views are gone).
@@ -95,6 +101,16 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     mapping(bytes32 key => bytes32[5]) private _config;
     /// @dev What a queued config item writes to `_config[item.key]` when it executes.
     mapping(bytes32 id => bytes32[5]) private _pendingWords;
+
+    /// @dev Per-token outflow bucket (ADR 0012 amendment). `address(0)` is ETH.
+    struct Bucket {
+        uint192 level;
+        uint64 updatedAt;
+        uint192 cap;
+    }
+
+    /// @dev Internal only so the test harness can read it (lever 2: no production view).
+    mapping(address token => Bucket) internal _buckets;
 
     /// @dev The execution currently being guarded. `NONE` means no execution is active, so this
     ///      one variable is both the reentrancy flag and the path record (ADR 0005, ADR 0007).
@@ -139,8 +155,8 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (actualPolicy != expectedPolicy) revert PolicyCodehashMismatch(config.policy, actualPolicy, expectedPolicy);
         _policy = GuardPolicy(config.policy);
         SAFE = config.safe;
-        MULTISEND_CALL_ONLY = config.multiSendCallOnly;
-        PERMIT2 = config.permit2;
+        _multiSendCallOnly = config.multiSendCallOnly;
+        _permit2 = config.permit2;
         _expectedSingleton = config.singleton;
         _guardian = config.guardian;
     }
@@ -204,7 +220,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         // only on success.
         if (!success) _selfCallMode = SelfCallMode.NONE;
         _compareProtectedState();
-        if (success) _settleSelfCall();
+        if (success) {
+            _settleSelfCall();
+            _debitOutflows();
+        }
+        OutflowMap.clear(); // O18: a failed execution debits nothing, and leaves nothing behind
         _clearSnapshot();
     }
 
@@ -231,10 +251,13 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     }
 
     /// @notice Post-check for `execTransactionFromModule*` (ModuleManager.sol:118-124).
-    /// @dev Pairing first (ADR 0018), then the protected-state comparison (ADR 0001, I2.16).
-    function checkAfterModuleExecution(bytes32, bool) external override {
+    /// @dev Pairing first (ADR 0018), then the protected-state comparison (ADR 0001, I2.16), then the
+    ///      outflow debit on success only (ADR 0005, O18).
+    function checkAfterModuleExecution(bytes32, bool success) external override {
         _exit(ExecutionPath.MODULE);
         _compareProtectedState();
+        if (success) _debitOutflows();
+        OutflowMap.clear();
         _clearSnapshot();
     }
 
@@ -298,7 +321,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             // Config kinds (ADR 0025). GuardPolicy rejects every other kind with KindNotQueueable,
             // so escapes are queued only through queueEscape (R1).
             (bytes32 key, bytes32[5] memory words) =
-                _policy.decodeConfig(kind, p, [SAFE, address(this), MULTISEND_CALL_ONLY, PERMIT2]);
+                _policy.decodeConfig(kind, p, [SAFE, address(this), _multiSendCallOnly, _permit2]);
             id = _queue(kind, key, p);
             _pendingWords[id] = words;
         }
@@ -322,6 +345,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             _guardian = current;
             emit Executed(id, kind);
             emit GuardianChanged(previous, current);
+        } else if (kind == ItemKind.CAP) {
+            // Words: header, cap, token (GuardPolicy._decodeCap). Settles and clamps (ADR 0012).
+            bytes32[5] storage words = _pendingWords[id];
+            emit Executed(id, kind);
+            _setCap(address(uint160(uint256(words[2]))), uint256(words[1]));
         } else {
             _config[item.key] = _pendingWords[id];
             emit Executed(id, kind);
@@ -334,9 +362,29 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      which supersedes any pending add for the key (ADR 0025 amendment).
     function remove(ItemKind kind, bytes calldata payload) external override {
         _requireSignedPath();
-        bytes32 key = _policy.removalKey(kind, payload);
-        delete _config[key];
-        _advanceKeyEpoch(key);
+        bytes32[] memory keys = _policy.removalKeys(kind, payload);
+        for (uint256 i = 0; i < keys.length; i++) {
+            delete _config[keys[i]];
+            _advanceKeyEpoch(keys[i]);
+        }
+    }
+
+    /// @inheritdoc ISafeFirewallGuard
+    /// @dev Immediate, because it only reduces power (P1); one call for many tokens (ADR 0023 D3
+    ///      amendment). Advancing the CAP epoch supersedes every pending CAP item for the token,
+    ///      so a queued raise can't undo an incident-time lowering (ADR 0012).
+    function lowerCaps(address[] calldata tokens, uint256[] calldata caps) external override {
+        _requireSignedPath();
+        uint256 n = tokens.length;
+        if (n == 0 || n > ConfigWords.MAX_ITEMS) revert ArrayLengthInvalid(n);
+        if (caps.length != n) revert ArrayLengthMismatch(n, caps.length);
+        for (uint256 i = 0; i < n; i++) {
+            address token = tokens[i];
+            uint256 current = _buckets[token].cap;
+            if (caps[i] > current) revert CapNotLower(token, current, caps[i]);
+            _setCap(token, caps[i]);
+            _advanceKeyEpoch(ItemKeys.cap(token));
+        }
     }
 
     /// @inheritdoc ISafeFirewallGuard
@@ -375,28 +423,8 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     // ------------------------------------------------------------------------------------- views
 
     /// @inheritdoc ISafeFirewallGuard
-    function POLICY() external view override returns (address) {
-        return address(_policy);
-    }
-
-    /// @inheritdoc ISafeFirewallGuard
-    function expectedSingleton() external view override returns (address) {
-        return _expectedSingleton;
-    }
-
-    /// @inheritdoc ISafeFirewallGuard
-    function guardian() external view override returns (address) {
-        return _guardian;
-    }
-
-    /// @inheritdoc ISafeFirewallGuard
     function getItem(bytes32 id) external view override returns (Item memory) {
         return _items[id];
-    }
-
-    /// @inheritdoc ISafeFirewallGuard
-    function keyEpoch(bytes32 key) external view override returns (uint64) {
-        return _keyEpochs[key];
     }
 
     /// @notice True for `ITransactionGuard`, `IModuleGuard` and `IERC165`. The Safe checks the
@@ -413,8 +441,8 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///        MULTISEND_CALL_ONLY (ADR 0003); on the module path it is never allowed (threat model
     ///        §3.3). So allowlist entries authorise only `Call` (A14);
     ///      - the self-call rule for every Call to SAFE (ADR 0016, ADR 0024);
-    ///      - the allowlist for every other Call (ADR 0017, ADR 0025), except a top-level call to the
-    ///        guard that step 7 already admitted (ADR 0018).
+    ///      - the outflow rules and the allowlist for every other Call (`_checkOrdinaryCall`), except a
+    ///        top-level call to the guard that step 7 already admitted (ADR 0018).
     ///      `data` is a view of the call's calldata: the whole calldata for a top-level call, the
     ///      entry's slice of the MultiSend buffer for a batch entry (ADR 0020 amendment).
     ///      `internal virtual` only so test subclasses can disable it. Nothing in `src/` may override
@@ -428,11 +456,51 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ) internal virtual {
         if (operation == Enum.Operation.DelegateCall) {
             if (path == ExecutionPath.MODULE) revert ModuleDelegateCallNotAllowed(to);
-            if (to != MULTISEND_CALL_ONLY) revert DelegateCallNotAllowed(to);
+            if (to != _multiSendCallOnly) revert DelegateCallNotAllowed(to);
             return;
         }
         if (to == SAFE) _checkSelfCall(value, data, path);
-        else if (to != address(this)) _checkAllowed(to, value, data);
+        else if (to != address(this)) _checkOrdinaryCall(to, value, data);
+    }
+
+    /// @dev Step 10 for a Call to any other target, in the order of ADR 0004's Phase 7 amendment:
+    ///      1. an exact revocation passes, uncounted, with no entry (7.Q4, P1);
+    ///      2. `approve`/`increaseAllowance` need a SPENDER item, except `approve(_, 1)` (O17);
+    ///      3. everything else, `transfer`/`transferFrom` included, needs the allowlist (ADR 0025).
+    ///      Recognised token calls then count their amount against the target's bucket, and any
+    ///      `value` counts against ETH's. GuardPolicy does the token decoding (ADR 0026, lever 1); the
+    ///      selector pre-filter keeps that STATICCALL off plain transfers and other calls (P.Q1). Totals go to the transient
+    ///      map and are debited in the post-check, on success only (ADR 0005, ADR 0012).
+    function _checkOrdinaryCall(address to, uint256 value, CallViewReader.CallView memory data) private {
+        // An ordinary call is NONE with no spender and nothing counted, unless classified below.
+        GuardPolicy.TokenAction action = GuardPolicy.TokenAction.NONE;
+        address spender = address(0);
+        uint256 amount = 0;
+        if (data.length >= SELECTOR_SIZE) {
+            bytes4 selector = CallViewReader.selectorOf(data);
+            if (TokenSelectors.isRecognised(selector)) {
+                (action, spender, amount) =
+                    _policy.classifyTokenCall(to, selector, data.length, _tokenHeadWords(data), value, _permit2);
+            }
+        }
+        if (action == GuardPolicy.TokenAction.REVOCATION) return;
+        if (action == GuardPolicy.TokenAction.APPROVAL) {
+            if (_config[ItemKeys.spender(to, spender)][0] == 0) revert SpenderNotAllowed(to, spender);
+        } else if (action != GuardPolicy.TokenAction.APPROVAL_ONE) {
+            _checkAllowed(to, value, data);
+        }
+        if (action != GuardPolicy.TokenAction.NONE) OutflowMap.add(to, amount);
+        if (value != 0) OutflowMap.add(ETH, value);
+    }
+
+    /// @dev The first TOKEN_HEAD_WORDS head words the view holds, zero past its end. GuardPolicy
+    ///      checks the exact length, so a zero filler is never taken for an argument.
+    function _tokenHeadWords(CallViewReader.CallView memory data) private pure returns (uint256[3] memory words) {
+        for (uint256 i = 0; i < TOKEN_HEAD_WORDS; i++) {
+            uint256 offset = SELECTOR_SIZE + i * ABI_WORD;
+            if (data.length < offset + ABI_WORD) break;
+            words[i] = uint256(CallViewReader.word(data, offset));
+        }
     }
 
     /// @dev Step 5 of the spec pipeline (ADR 0017, ADR 0025). Deny by default. It reads only storage
@@ -445,7 +513,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             return;
         }
         if (n < SELECTOR_SIZE) revert CalldataTooShort(to, n);
-        bytes4 selector = CallViewReader.selector(data);
+        bytes4 selector = CallViewReader.selectorOf(data);
         bytes32[5] storage entry = _config[ItemKeys.allowEntry(to, selector)];
         uint256 header = uint256(entry[0]);
         if (header == 0) revert CallNotAllowed(to, selector);
@@ -678,7 +746,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         return selector == ISafeFirewallGuard.queueEscape.selector
             || selector == ISafeFirewallGuard.cancelEscape.selector || selector == ISafeFirewallGuard.queue.selector
             || selector == ISafeFirewallGuard.execute.selector || selector == ISafeFirewallGuard.cancel.selector
-            || selector == ISafeFirewallGuard.remove.selector;
+            || selector == ISafeFirewallGuard.remove.selector || selector == ISafeFirewallGuard.lowerCaps.selector;
     }
 
     /// @dev Step 8 (ADR 0020, I2.23): catches a Safe that was already compromised before this
@@ -689,7 +757,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (actual != expected) revert UnexpectedSingleton(actual, expected);
     }
 
-    /// @dev Step 10 for batches (ADR 0003). Applies only to a DelegateCall to MULTISEND_CALL_ONLY, the
+    /// @dev Step 10 for batches (ADR 0003). Applies only to a DelegateCall to _multiSendCallOnly, the
     ///      only delegatecall `_checkCall` lets through on the signed path:
     ///      - the outer value must be zero (D2);
     ///      - the batch is decoded strictly;
@@ -698,7 +766,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      There are no fast paths for entries: R1 and R2 apply only to top-level transactions, so a
     ///      batch always gets the post-check.
     function _checkBatch(address to, uint256 value, bytes memory data, Enum.Operation operation) private {
-        if (operation != Enum.Operation.DelegateCall || to != MULTISEND_CALL_ONLY) return;
+        if (operation != Enum.Operation.DelegateCall || to != _multiSendCallOnly) return;
         if (value != 0) revert DelegateCallValueNotZero(value);
 
         MultiSendDecoder.Entry[] memory entries = _policy.decodeBatch(data, SAFE);
@@ -706,7 +774,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         for (uint256 i = 0; i < entries.length; i++) {
             MultiSendDecoder.Entry memory entry = entries[i];
             if (entry.to == address(this)) revert GuardCallRejected(MultiSendDecoder.selectorOf(data, entry));
-            if (entry.to == MULTISEND_CALL_ONLY) revert NestedBatchNotAllowed(i);
+            if (entry.to == _multiSendCallOnly) revert NestedBatchNotAllowed(i);
             _checkCall(
                 entry.to,
                 entry.value,
@@ -827,6 +895,38 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _selfCallMask = 0;
         _disablePrev = address(0);
         _disableTarget = address(0);
+    }
+
+    // ----------------------------------------------------------------------- outflows (internal)
+
+    /// @dev Settle at the old rate, clamp, store (ADR 0012 amendment). `cap` fits 192 bits: a CAP
+    ///      payload is checked at queue time, and `lowerCaps` never exceeds the stored cap.
+    function _setCap(address token, uint256 cap) private {
+        Bucket storage b = _buckets[token];
+        (uint256 level, uint256 updatedAt) = BucketMath.settle(b.cap, b.level, b.updatedAt, block.timestamp, cap);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        b.cap = uint192(cap); // intended: within 192 bits, see above
+        // forge-lint: disable-next-line(unsafe-typecast)
+        b.level = uint192(level); // intended: level <= cap
+        b.updatedAt = uint64(updatedAt);
+        emit CapSet(token, cap, level);
+    }
+
+    /// @dev Post-check, success only (ADR 0005, ADR 0012): one debit per token for the whole
+    ///      execution, a batch included. BucketMath reverts for an uncapped token or a total above
+    ///      the settled level, which reverts the whole execution. No policy call (ADR 0026 P.Q1).
+    function _debitOutflows() private {
+        uint256 n = OutflowMap.count();
+        for (uint256 i = 0; i < n; i++) {
+            (address token, uint256 amount) = OutflowMap.at(i);
+            Bucket storage b = _buckets[token];
+            (uint256 level, uint256 updatedAt) =
+                BucketMath.debit(token, b.cap, b.level, b.updatedAt, block.timestamp, amount);
+            // forge-lint: disable-next-line(unsafe-typecast)
+            b.level = uint192(level); // intended: level <= cap
+            b.updatedAt = uint64(updatedAt);
+            emit OutflowDebited(token, amount, level);
+        }
     }
 
     function _consumeEscape(bytes32 id) private {

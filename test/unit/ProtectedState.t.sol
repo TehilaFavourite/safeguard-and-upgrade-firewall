@@ -64,6 +64,7 @@ abstract contract ProtectedStateTest is ProtectedStateBase {
     function test_PostCheck_NoProtectedChangePasses() public {
         address recipient = _eoa("recipient");
         _allowRecipient(recipient); // Phase 6 (I1.11 flip)
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
         assertTrue(_execSigned(recipient, 1 wei, "", Enum.Operation.Call));
     }
 
@@ -542,6 +543,7 @@ abstract contract ModuleLimitAtMaxTest is ProtectedStateBase {
     function test_ModuleLimit_AtMaxPasses() public {
         assertEq(_modules().length, MAX_MODULES);
         _allowRecipient(_eoa("recipient")); // Phase 6 (I1.11 flip)
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
         assertTrue(_execSigned(_eoa("recipient"), 1 wei, "", Enum.Operation.Call));
     }
 }

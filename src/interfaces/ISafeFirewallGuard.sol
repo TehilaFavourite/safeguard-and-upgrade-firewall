@@ -30,7 +30,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
         GUARDIAN_CHANGE, // guardian replacement (ADR 0008), 48h
         ALLOW_ENTRY, // allowlist entry: add or whole-entry replacement (ADR 0025), 48h
         EXACT_CALL, // timelocked exact call; a self-call is target == SAFE (ADR 0024, ADR 0026), 72h
-        VALUE_RECIPIENT // value recipient for empty-calldata transfers (ADR 0017, ADR 0025), 48h
+        VALUE_RECIPIENT, // value recipient for empty-calldata transfers (ADR 0017, ADR 0025), 48h
+        SPENDER, // approval spender for one token (ADR 0004 amendment), 48h
+        CAP // outflow cap for one token; address(0) is ETH (ADR 0012 amendment), 48h
     }
 
     /// @notice Key families (ADR 0023 D6 amendment). Every timelock key is
@@ -42,7 +44,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
         MODULE, // (module)
         EXACT_CALL, // (target, operation, data)
         ALLOW_ENTRY, // (target, selector)
-        VALUE_RECIPIENT // (target)
+        VALUE_RECIPIENT, // (target)
+        SPENDER, // (token, spender)
+        CAP // (token)
     }
 
     /// @notice One allowlist constraint: head word `index` (calldata offset `4 + 32 * index`) must
@@ -99,6 +103,13 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     event Expired(bytes32 indexed id, ItemKind indexed kind);
     event KeyEpochAdvanced(bytes32 indexed key, uint64 epoch);
     event GuardianChanged(address indexed previous, address indexed current);
+
+    // ---- outflows (ADR 0004, ADR 0012) ----
+
+    /// @notice A successful execution debited `amount` of `token` (`address(0)` is ETH).
+    event OutflowDebited(address indexed token, uint256 amount, uint256 levelAfter);
+    /// @notice A cap was stored, by an executed CAP item or by `lowerCaps`, with the settled level.
+    event CapSet(address indexed token, uint256 cap, uint256 level);
 
     /// @notice A hook was called by an address other than the bound Safe (ADR 0007).
     error NotSafe(address caller);
@@ -171,6 +182,40 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     error ConstraintViolated(address target, bytes4 selector, uint8 index, bytes32 actual, bytes32 expected);
     /// @notice A forbidden entry target or value recipient, rejected at queue time (A7, ADR 0025 §3).
     error TargetForbidden(address target);
+
+    // ---- outflows (ADR 0004, ADR 0005, ADR 0012, Phase 7 amendments) ----
+
+    /// @notice A recognised token call without its canonical length (68 bytes, 100 for
+    ///         `transferFrom`), with a dirty address word, or with a `setApprovalForAll` bool other
+    ///         than 0 or 1.
+    error OutflowNotCanonical(address target, bytes4 selector, uint256 length);
+    /// @notice An approval of `type(uint256).max` (ADR 0004).
+    error UnlimitedApproval(address token, address spender);
+    /// @notice Any non-zero approval to PERMIT2 (ADR 0004, V7).
+    error Permit2ApprovalRejected(address token, uint256 amount);
+    /// @notice `setApprovalForAll(operator, true)`: a hard reject in v1 (ADR 0004).
+    error ApprovalForAllRejected(address token, address operator);
+    /// @notice An approval to a spender with no SPENDER item for this token (ADR 0004 amendment).
+    error SpenderNotAllowed(address token, address spender);
+    /// @notice An ALLOW_ENTRY for an approval selector, which the approval rule decides (O16).
+    error SelectorReserved(bytes4 selector);
+    /// @notice A counted call on a token whose cap is 0 (P2, O1).
+    error TokenNotCapped(address token);
+    /// @notice A transaction's total for `token` is above the settled bucket level (ADR 0012).
+    error OutflowExceedsCap(address token, uint256 amount, uint256 level);
+    /// @notice A transaction touched more than `max` distinct tokens, ETH included (ADR 0005).
+    error TooManyTokens(uint256 max);
+    /// @notice A single counted amount above `type(uint192).max`, which no cap can allow. Rejected
+    ///         before summing, so a total of at most 32 entries can't overflow (7.Q5 fix).
+    error AmountTooLarge(address token, uint256 amount);
+    /// @notice A CAP item above `type(uint192).max`.
+    error CapTooLarge(address token, uint256 cap);
+    /// @notice `lowerCaps` with a cap above the current one.
+    error CapNotLower(address token, uint256 current, uint256 requested);
+    /// @notice An array argument or payload with 0 or more than 32 items (ADR 0023 D3 amendment).
+    error ArrayLengthInvalid(uint256 length);
+    /// @notice `lowerCaps` with arrays of different lengths.
+    error ArrayLengthMismatch(uint256 tokens, uint256 caps);
 
     /// @notice A signed transaction set a gas refund field (ADR 0010).
     error RefundNotAllowed(uint256 gasPrice, address gasToken, address refundReceiver);
@@ -253,18 +298,6 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     /// @notice The Safe this guard is bound to.
     function SAFE() external view returns (address);
 
-    /// @notice The singleton the Safe must be running on (ADR 0020, I2.23).
-    function expectedSingleton() external view returns (address);
-
-    /// @notice The only permitted delegatecall target on the signed path (ADR 0003).
-    function MULTISEND_CALL_ONLY() external view returns (address);
-
-    /// @notice Permit2, which is never an allowed spender (ADR 0004).
-    function PERMIT2() external view returns (address);
-
-    /// @notice The stateless GuardPolicy this guard STATICCALLs for pure computation (ADR 0026).
-    function POLICY() external view returns (address);
-
     // ---- timelock (ADR 0002, 0008, 0011, 0014, 0023) ----
 
     /// @notice Queue guard removal (`target == 0`) or replacement. Signed path, R1 (ADR 0014).
@@ -281,19 +314,28 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     ///         - ALLOW_ENTRY (48h): `abi.encode(address target, bytes4 selector, bool allowValue,
     ///           Constraint[] constraints)`, at most 4 constraints (ADR 0025).
     ///         - VALUE_RECIPIENT (48h): `abi.encode(address target)`.
-    ///         Entry targets and value recipients may not be SAFE, the guard, address(0),
-    ///         MULTISEND_CALL_ONLY or PERMIT2 (ADR 0025 §3).
+    ///         - SPENDER (48h): `abi.encode(address token, address spender)`.
+    ///         - CAP (48h): `abi.encode(address token, uint256 cap)`, `address(0)` for ETH, cap at most
+    ///           `type(uint192).max`. Executing it settles the bucket at the old rate and clamps.
+    ///         Entry targets, value recipients, spenders and their tokens may not be SAFE, the guard,
+    ///         address(0), MULTISEND_CALL_ONLY or PERMIT2 (ADR 0025 §3). An ALLOW_ENTRY may not use
+    ///         an approval selector (O16).
     function queue(ItemKind kind, bytes calldata payload) external returns (bytes32 id);
 
-    /// @notice Execute a matured GUARDIAN_CHANGE, ALLOW_ENTRY or VALUE_RECIPIENT item. Signed path
-    ///         only (ADR 0023, D2).
+    /// @notice Execute a matured GUARDIAN_CHANGE or config item. Signed path only (ADR 0023, D2).
     function execute(bytes32 id) external;
 
-    /// @notice Immediately remove an allowlist entry (`ALLOW_ENTRY`, payload `abi.encode(address
-    ///         target, bytes4 selector)`) or a value recipient (`VALUE_RECIPIENT`, payload
-    ///         `abi.encode(address target)`). Signed path only. Advances the key's epoch and emits
-    ///         `KeyEpochAdvanced` even if nothing was stored (ADR 0025 amendment, 6.Q5).
+    /// @notice Immediately remove 1-32 items of one kind. Payloads: ALLOW_ENTRY
+    ///         `abi.encode((address target, bytes4 selector)[])`, VALUE_RECIPIENT
+    ///         `abi.encode(address[])`, SPENDER `abi.encode((address token, address spender)[])`.
+    ///         Signed path only. Advances each key's epoch and emits `KeyEpochAdvanced` even if
+    ///         nothing was stored (ADR 0025 amendments, ADR 0023 D3 amendment).
     function remove(ItemKind kind, bytes calldata payload) external;
+
+    /// @notice Immediately lower the caps of 1-32 tokens. Each new cap must be <= the current one.
+    ///         Settles at the old rate, clamps the level, and advances the token's CAP epoch, which
+    ///         supersedes pending CAP items (ADR 0012 amendment). Signed path only.
+    function lowerCaps(address[] calldata tokens, uint256[] calldata caps) external;
 
     /// @notice Cancel an item. The Safe (signed path) may cancel any non-escape item. The guardian,
     ///         calling directly, may cancel any item except escapes and guardian changes (ADR 0008).
@@ -302,17 +344,6 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     /// @notice Mark an item expired. Anyone; only after expiry; a no-op if already expired (ADR 0023, D4).
     function markExpired(bytes32 id) external;
 
-    function guardian() external view returns (address);
-
+    /// @notice The only view besides `SAFE()` (lever 2, ADR 0026 budget rule): an item's full state.
     function getItem(bytes32 id) external view returns (Item memory);
-
-    function keyEpoch(bytes32 key) external view returns (uint64);
-
-    function ESCAPE_DELAY() external view returns (uint256);
-
-    function CONFIG_DELAY() external view returns (uint256);
-
-    function GUARDIAN_DELAY() external view returns (uint256);
-
-    function EXPIRY_WINDOW() external view returns (uint256);
 }

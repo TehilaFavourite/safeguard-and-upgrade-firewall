@@ -12,10 +12,17 @@ trap 'rm -rf "${dir}"' EXIT
 out="${dir}/slither.json" # slither refuses to overwrite an existing file, so the path must be new
 
 # Slither exits non-zero whenever it reports findings; the comparison below decides pass/fail.
-"${SLITHER}" . --filter-paths 'lib/|test/|script/' --exclude-dependencies --json "${out}" >/dev/null 2>&1 || true
+"${SLITHER}" . --filter-paths 'lib/|test/|script/' --exclude-dependencies --json "${out}" >/dev/null 2>"${dir}/log" || true
 if ! jq -e '.success' "${out}" >/dev/null; then
     echo "slither failed to run:"
     jq -r '.error // "no output"' "${out}"
+    exit 1
+fi
+# A function Slither can't build IR for is silently skipped by every detector, and its callees can
+# then look dead. Slither still reports success, so the log is checked (docs/slither-triage.md #31).
+if grep -q "Impossible to generate IR" "${dir}/log"; then
+    echo "slither could not analyse these functions (every detector skipped them):"
+    grep -A1 "Impossible to generate IR" "${dir}/log" | grep -v '^--' | sed 's/^/  /'
     exit 1
 fi
 

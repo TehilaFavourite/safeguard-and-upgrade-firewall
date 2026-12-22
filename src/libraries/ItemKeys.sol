@@ -34,4 +34,14 @@ library ItemKeys {
     function valueRecipient(address target) internal pure returns (bytes32) {
         return keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.VALUE_RECIPIENT, target));
     }
+
+    /// @dev Approval spenders (ADR 0004 amendment).
+    function spender(address token, address spender_) internal pure returns (bytes32) {
+        return keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.SPENDER, token, spender_));
+    }
+
+    /// @dev Outflow caps, advanced by `lowerCaps` (ADR 0012 amendment). `address(0)` is ETH.
+    function cap(address token) internal pure returns (bytes32) {
+        return keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.CAP, token));
+    }
 }

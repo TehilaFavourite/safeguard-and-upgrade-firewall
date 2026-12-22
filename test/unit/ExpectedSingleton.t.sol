@@ -26,6 +26,7 @@ abstract contract ExpectedSingletonTest is FirewallTestBase {
         super.setUp();
         // Phase 6 (I1.11 flip): allowlisted before the swap, since every signed tx reverts after it.
         _allowRecipient(_eoa("recipient"));
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
         otherSingleton = address(new Safe());
         vm.store(address(safe), SINGLETON_SLOT, bytes32(uint256(uint160(otherSingleton))));
     }

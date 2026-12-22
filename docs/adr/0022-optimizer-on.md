@@ -208,6 +208,20 @@ guard's size. The structural answer is ADR 0026 (GuardPolicy split).
   | `GuardPolicy` | `0xe50bec3af481172cceda6f8b17701f7fc5ce8746cbf0289f644c8c317b3d55af` | `0x32c3fdf864d4757e0d0619cef1d027a6440112309ec4bf5851f10a54b93ee44e` | 1 / 1 |
 
   The factory runtime hash is again unchanged, for the same reason.
+
+  **Re-baseline (2026-12-22), Phase 7 outflows.** Reason: `src/` logic changed on purpose. Phase 7
+  adds outflow caps (`BucketMath`, the transient `OutflowMap`, CAP and SPENDER items, `lowerCaps`,
+  token-call classification in GuardPolicy) and lever 2, which removes the view getters (ADR 0026,
+  Phase 7 budget check). It also renames `CallViewReader.selector` to `selectorOf`
+  (`docs/slither-triage.md` #31).
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs (init / runtime) |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0xcee13488aba0202fd76941eb91b0557b75d09a2f12f5fd96986cd961922ecb66` | `0x477c7ea16023704fb2a78ab7dfdfe5101ba615383e4c179f57bea98397246e60` | 2 / 1 |
+  | `GuardFactory` | `0xab89fd01cf1a8a29a276166b84dd952cd345fa6ea8390dd9ed3597d3f175a5c1` | `0x1eeb808e53932e42005594c84b13c24929c8c53ec0d818995d800c3372b77be5` | 3 / 1 |
+  | `GuardPolicy` | `0x39c149b0b8a3bd7fb5495f9b21b119e9af1744fc73be867ea26e31d4c73fb890` | `0x99533b09b9f341a80cb59011d41c233cf9a53e4465c27a25ff0906fc74cf9b92` | 1 / 1 |
+
+  The factory runtime hash is unchanged again, for the same reason.
 - **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
   reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
   with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165

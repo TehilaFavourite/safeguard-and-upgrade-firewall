@@ -63,10 +63,11 @@ abstract contract TimelockTest is TimelockTestBase {
     // ---------------------------------------------------------------- I4.2 ETA and delays
 
     function test_Delays_Constants() public view {
-        assertEq(guard.ESCAPE_DELAY(), ESCAPE_DELAY);
-        assertEq(guard.CONFIG_DELAY(), CONFIG_DELAY);
-        assertEq(guard.GUARDIAN_DELAY(), GUARDIAN_DELAY);
-        assertEq(guard.EXPIRY_WINDOW(), EXPIRY_WINDOW);
+        (uint256 escape, uint256 config, uint256 guardianChange, uint256 expiry) = guard.exposedDelays();
+        assertEq(escape, ESCAPE_DELAY);
+        assertEq(config, CONFIG_DELAY);
+        assertEq(guardianChange, GUARDIAN_DELAY);
+        assertEq(expiry, EXPIRY_WINDOW);
     }
 
     function test_Queue_GuardianChangeEtaAndEvent() public {

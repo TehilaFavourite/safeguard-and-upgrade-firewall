@@ -7,6 +7,7 @@ import {IERC165} from "safe-smart-account/contracts/interfaces/IERC165.sol";
 import {Enum} from "safe-smart-account/contracts/libraries/Enum.sol";
 
 import {ISafeFirewallGuard} from "../../src/interfaces/ISafeFirewallGuard.sol";
+import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol";
 import {FirewallTestBase} from "../base/FirewallTestBase.sol";
 import {LocalSafe} from "../base/LocalSafe.t.sol";
 import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
@@ -18,19 +19,20 @@ import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
 abstract contract GuardCallTest is FirewallTestBase {
     /// @dev The closed list (I4.19, ADR 0018 as amended by ADR 0026 S.Q1; self-call queueing I5.3):
     ///      the only guard selectors a signed Safe call may target.
-    function _permitted() internal pure returns (bytes4[6] memory) {
+    function _permitted() internal pure returns (bytes4[7] memory) {
         return [
             ISafeFirewallGuard.queueEscape.selector,
             ISafeFirewallGuard.cancelEscape.selector,
             ISafeFirewallGuard.queue.selector,
             ISafeFirewallGuard.execute.selector,
             ISafeFirewallGuard.cancel.selector,
-            ISafeFirewallGuard.remove.selector
+            ISafeFirewallGuard.remove.selector,
+            ISafeFirewallGuard.lowerCaps.selector
         ];
     }
 
     function _isPermitted(bytes4 sel) internal pure returns (bool) {
-        bytes4[6] memory p = _permitted();
+        bytes4[7] memory p = _permitted();
         for (uint256 i = 0; i < p.length; i++) {
             if (p[i] == sel) return true;
         }
@@ -77,16 +79,17 @@ abstract contract GuardCallTest is FirewallTestBase {
     // ---------------------------------------------------------------- I4.19 the closed list
 
     /// @dev Every other guard function, including all hooks, the guardian's and the views, is rejected
-    ///      when the Safe targets it.
+    ///      when the Safe targets it. `POLICY` and `guardian` are no longer guard functions (lever 2,
+    ///      ADR 0026) but stay listed: a selector the guard lacks must still be rejected at step 7.
     function test_GuardCall_NonPermittedGuardFunctionsRejected() public {
         bytes4[10] memory rejected = [
             ITransactionGuard.checkTransaction.selector,
             ITransactionGuard.checkAfterExecution.selector,
             IModuleGuard.checkModuleTransaction.selector,
             IModuleGuard.checkAfterModuleExecution.selector,
-            ISafeFirewallGuard.POLICY.selector,
+            SafeFirewallGuardHarness.POLICY.selector,
             ISafeFirewallGuard.markExpired.selector,
-            ISafeFirewallGuard.guardian.selector,
+            SafeFirewallGuardHarness.guardian.selector,
             ISafeFirewallGuard.getItem.selector,
             ISafeFirewallGuard.SAFE.selector,
             IERC165.supportsInterface.selector
@@ -128,6 +131,17 @@ abstract contract GuardCallTest is FirewallTestBase {
         );
     }
 
+    /// @dev O14: `lowerCaps` is on the closed list; its own length check runs next.
+    function test_GuardCall_LowerCapsPassesStep7() public {
+        _execSignedExpectRevert(
+            address(guard),
+            0,
+            abi.encodeCall(ISafeFirewallGuard.lowerCaps, (new address[](0), new uint256[](0))),
+            Enum.Operation.Call,
+            abi.encodeWithSelector(ISafeFirewallGuard.ArrayLengthInvalid.selector, 0)
+        );
+    }
+
     /// @dev I5.3: `queue` passes step 7; its own delay-class check (I5.16, ADR 0026) runs next.
     function test_GuardCall_QueuePassesStep7() public {
         _execSignedExpectRevert(
@@ -145,7 +159,7 @@ abstract contract GuardCallTest is FirewallTestBase {
 
     /// @dev On the module path, even permitted selectors are rejected (ADR 0014).
     function test_GuardCall_ModulePathRejectsPermittedSelectors() public {
-        bytes4[6] memory p = _permitted();
+        bytes4[7] memory p = _permitted();
         for (uint256 i = 0; i < p.length; i++) {
             vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.GuardCallRejected.selector, p[i]));
             module.exec(safe, address(guard), 0, abi.encodePacked(p[i], bytes32(0)), Enum.Operation.Call);

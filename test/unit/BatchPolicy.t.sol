@@ -27,6 +27,7 @@ abstract contract BatchPolicyTest is FirewallTestBase {
         items[0] = _recipientItem(alice);
         items[1] = _recipientItem(bob);
         _apply(items);
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
     }
 
     function _execBatchExpectRevert(bytes memory packed, bytes memory revertData) internal {

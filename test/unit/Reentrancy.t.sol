@@ -31,6 +31,7 @@ abstract contract ReentrancyTest is FirewallTestBase {
         items[2] = _entryItem(address(forwarder), Forwarder.forward.selector, false);
         items[3] = _entryItem(address(module), TestModule.exec.selector, false);
         _apply(items);
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
     }
 
     // ---------------------------------------------------------------- I1.6 nested executions

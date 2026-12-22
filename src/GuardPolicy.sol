@@ -8,6 +8,7 @@ import {MultiSendDecoder} from "./libraries/MultiSendDecoder.sol";
 import {MemoryReader} from "./libraries/MemoryReader.sol";
 import {ItemKeys} from "./libraries/ItemKeys.sol";
 import {ConfigWords} from "./libraries/ConfigWords.sol";
+import {TokenSelectors} from "./libraries/TokenSelectors.sol";
 
 /// @title GuardPolicy
 /// @notice Stateless computation for SafeFirewallGuard (ADR 0026). One shared deployment per chain.
@@ -19,6 +20,15 @@ import {ConfigWords} from "./libraries/ConfigWords.sol";
 ///      on the R1 escape or R2 cancellation path. Reverts use the guard's own errors, which bubble
 ///      up through the guard unchanged.
 contract GuardPolicy {
+    /// @notice How the guard treats a call with a recognised token selector (ADR 0004 amendment).
+    enum TokenAction {
+        NONE, // not a token selector: the allowlist decides
+        REVOCATION, // exact revocation: passes, not counted
+        TRANSFER, // transfer / transferFrom: ALLOW_ENTRY, then counted
+        APPROVAL, // approve / increaseAllowance: SPENDER item, then counted
+        APPROVAL_ONE // approve(spender, 1): no SPENDER check, counts 1
+    }
+
     uint256 private constant SELECTOR_SIZE = 4;
     uint256 private constant ABI_WORD = 32;
     uint256 private constant ADDRESS_BITS = 160;
@@ -30,6 +40,10 @@ contract GuardPolicy {
     uint256 private constant SELECTOR_BITS = 32;
     // SENTINEL_MODULES, lib/safe-smart-account/contracts/base/ModuleManager.sol:62
     address private constant SENTINEL_MODULES = address(0x1);
+
+    /// @dev Selector + two ABI words; `transferFrom` has three.
+    uint256 private constant TWO_ARG_CALLDATA = 68;
+    uint256 private constant THREE_ARG_CALLDATA = 100;
 
     // ---------------------------------------------------------------- batches (ADR 0003)
 
@@ -111,13 +125,17 @@ contract GuardPolicy {
 
     // ---------------------------------------------------------------- config payloads (ADR 0025)
 
-    /// @notice ALLOW_ENTRY and VALUE_RECIPIENT payloads: canonical decoding, the forbidden-target
+    /// @notice Config payloads: canonical decoding, the forbidden-target
     ///         check (ADR 0025 §3) and the packed storage words (`ConfigWords`).
     ///         - ALLOW_ENTRY: exactly `abi.encode(address target, bytes4 selector, bool allowValue,
     ///           (uint8 index, bytes32 value)[] constraints)`. That means a clean address word, a
     ///           clean bytes4 word, a bool word of 0 or 1, the array offset `0x80`, at most 4
     ///           constraints, the exact length, and clean uint8 index words.
     ///         - VALUE_RECIPIENT: exactly `abi.encode(address target)`, clean.
+    ///         - SPENDER: exactly `abi.encode(address token, address spender)`, clean; both checked
+    ///           against the forbidden list.
+    ///         - CAP: exactly `abi.encode(address token, uint256 cap)`; `address(0)` is ETH.
+    ///         An ALLOW_ENTRY for an approval selector reverts `SelectorReserved` (O16).
     /// @param forbidden SAFE, the guard, MULTISEND_CALL_ONLY and PERMIT2. `address(0)` is always
     ///        forbidden.
     /// @return key `ItemKeys.allowEntry(target, selector)` or `ItemKeys.valueRecipient(target)`.
@@ -132,6 +150,13 @@ contract GuardPolicy {
             _requireAllowedTarget(recipient, forbidden);
             return (ItemKeys.valueRecipient(recipient), [bytes32(ConfigWords.EXISTS), 0, 0, 0, 0]);
         }
+        if (kind == ISafeFirewallGuard.ItemKind.SPENDER) {
+            (address token, address spender) = _addressPair(kind, payload);
+            _requireAllowedTarget(token, forbidden);
+            _requireAllowedTarget(spender, forbidden);
+            return (ItemKeys.spender(token, spender), [bytes32(ConfigWords.EXISTS), 0, 0, 0, 0]);
+        }
+        if (kind == ISafeFirewallGuard.ItemKind.CAP) return _decodeCap(payload);
         if (kind != ISafeFirewallGuard.ItemKind.ALLOW_ENTRY) revert ISafeFirewallGuard.KindNotQueueable(kind);
 
         uint256 n = payload.length;
@@ -148,6 +173,14 @@ contract GuardPolicy {
 
         address target = address(uint160(MemoryReader.readUint256(payload, 0)));
         _requireAllowedTarget(target, forbidden);
+        bytes4 selector = MemoryReader.readBytes4(payload, ABI_WORD);
+        // O16: the approval rule decides these calls, so an entry for them would be dead config.
+        if (
+            selector == TokenSelectors.APPROVE || selector == TokenSelectors.INCREASE_ALLOWANCE
+                || selector == TokenSelectors.SET_APPROVAL_FOR_ALL
+        ) {
+            revert ISafeFirewallGuard.SelectorReserved(selector);
+        }
         uint256 header = ConfigWords.EXISTS | (allowValue == 1 ? ConfigWords.ALLOW_VALUE : 0) | count;
         for (uint256 i = 0; i < count; i++) {
             uint256 index = MemoryReader.readUint256(payload, (ENTRY_HEAD_WORDS + 2 * i) * ABI_WORD);
@@ -156,26 +189,99 @@ contract GuardPolicy {
             words[i + 1] = bytes32(MemoryReader.readUint256(payload, (ENTRY_HEAD_WORDS + 2 * i + 1) * ABI_WORD));
         }
         words[0] = bytes32(header);
-        key = ItemKeys.allowEntry(target, MemoryReader.readBytes4(payload, ABI_WORD));
+        key = ItemKeys.allowEntry(target, selector);
     }
 
-    /// @notice The key `remove` deletes and advances (ADR 0025 amendment, 6.Q5). Payloads are
-    ///         `abi.encode(address target, bytes4 selector)` for ALLOW_ENTRY and `abi.encode(address
-    ///         target)` for VALUE_RECIPIENT, canonical. Every other kind reverts `KindNotRemovable`:
-    ///         escapes are cancelled only by `cancelEscape`.
-    function removalKey(ISafeFirewallGuard.ItemKind kind, bytes memory payload) external pure returns (bytes32) {
+    /// @notice The keys `remove` deletes and advances (ADR 0025 amendments, ADR 0023 D3 amendment).
+    ///         Payloads are arrays of 1-32 items: ALLOW_ENTRY `abi.encode((address, bytes4)[])`,
+    ///         VALUE_RECIPIENT `abi.encode(address[])`, SPENDER `abi.encode((address, address)[])`.
+    ///         Canonical: offset `0x20`, the exact length for the count, clean words. A count of 0 or
+    ///         above 32 reverts `ArrayLengthInvalid`. Every other kind reverts `KindNotRemovable`:
+    ///         escapes are cancelled only by `cancelEscape`, and a cap is lowered with `lowerCaps`.
+    function removalKeys(ISafeFirewallGuard.ItemKind kind, bytes memory payload)
+        external
+        pure
+        returns (bytes32[] memory keys)
+    {
+        uint256 itemWords = 2; // ALLOW_ENTRY (target, selector) and SPENDER (token, spender)
         if (kind == ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT) {
-            return ItemKeys.valueRecipient(_addressPayload(kind, payload));
+            itemWords = 1;
+        } else if (kind != ISafeFirewallGuard.ItemKind.ALLOW_ENTRY && kind != ISafeFirewallGuard.ItemKind.SPENDER) {
+            revert ISafeFirewallGuard.KindNotRemovable(kind);
         }
-        if (kind != ISafeFirewallGuard.ItemKind.ALLOW_ENTRY) revert ISafeFirewallGuard.KindNotRemovable(kind);
         uint256 n = payload.length;
+        if (n < 2 * ABI_WORD || MemoryReader.readUint256(payload, 0) != ABI_WORD) {
+            revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        }
+        uint256 count = MemoryReader.readUint256(payload, ABI_WORD);
+        if (count == 0 || count > ConfigWords.MAX_ITEMS) revert ISafeFirewallGuard.ArrayLengthInvalid(count);
+        // `count` is bounded first, so the product can't overflow.
+        if (n != (2 + count * itemWords) * ABI_WORD) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        keys = new bytes32[](count);
+        for (uint256 i = 0; i < count; i++) {
+            uint256 at = (2 + i * itemWords) * ABI_WORD;
+            if (!_cleanAddressWord(payload, at)) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+            address first = address(uint160(MemoryReader.readUint256(payload, at)));
+            if (kind == ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT) {
+                keys[i] = ItemKeys.valueRecipient(first);
+                continue;
+            }
+            uint256 second = MemoryReader.readUint256(payload, at + ABI_WORD);
+            if (kind == ISafeFirewallGuard.ItemKind.ALLOW_ENTRY) {
+                if (second << SELECTOR_BITS != 0) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+                keys[i] = ItemKeys.allowEntry(first, bytes4(bytes32(second)));
+            } else {
+                if (second >> ADDRESS_BITS != 0) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+                keys[i] = ItemKeys.spender(first, address(uint160(second)));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- outflows (ADR 0004)
+
+    /// @notice Classifies a `Call` whose selector is one of the five token selectors (ADR 0004
+    ///         Phase 7 amendment). The guard passes the first three head words it could read
+    ///         (zero beyond the calldata) and the exact length.
+    ///         - Canonical shape first: 68 bytes (100 for `transferFrom`), clean address words, and a
+    ///           `setApprovalForAll` bool of 0 or 1. Otherwise `OutflowNotCanonical`.
+    ///         - `transfer`/`transferFrom`: TRANSFER, counting `amount` whatever `from` is (7.Q1).
+    ///         - Approval selectors with `value != 0`: `ValueNotAllowed`. They are never revocations.
+    ///         - `setApprovalForAll(_, false)` and `approve(_, 0)`: REVOCATION, any spender (7.Q4).
+    ///         - `setApprovalForAll(_, true)`: `ApprovalForAllRejected`.
+    ///         - `type(uint256).max`: `UnlimitedApproval`. PERMIT2 as spender: `Permit2ApprovalRejected`.
+    ///         - `approve(_, 1)`: APPROVAL_ONE. Every other approval: APPROVAL.
+    /// @return action What the guard does next.
+    /// @return spender The spender, for APPROVAL.
+    /// @return amount What counts against `token`'s bucket.
+    function classifyTokenCall(
+        address token,
+        bytes4 selector,
+        uint256 length,
+        uint256[3] memory words,
+        uint256 value,
+        address permit2
+    ) external pure returns (TokenAction action, address spender, uint256 amount) {
+        bool isTransferFrom = selector == TokenSelectors.TRANSFER_FROM;
         if (
-            n != 2 * ABI_WORD || !_cleanAddressWord(payload, 0)
-                || MemoryReader.readUint256(payload, ABI_WORD) << SELECTOR_BITS != 0
-        ) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
-        return ItemKeys.allowEntry(
-            address(uint160(MemoryReader.readUint256(payload, 0))), MemoryReader.readBytes4(payload, ABI_WORD)
-        );
+            length != (isTransferFrom ? THREE_ARG_CALLDATA : TWO_ARG_CALLDATA) || words[0] >> ADDRESS_BITS != 0
+                || (isTransferFrom && words[1] >> ADDRESS_BITS != 0)
+                || (selector == TokenSelectors.SET_APPROVAL_FOR_ALL && words[1] > 1)
+        ) revert ISafeFirewallGuard.OutflowNotCanonical(token, selector, length);
+        if (selector == TokenSelectors.TRANSFER) return (TokenAction.TRANSFER, address(0), words[1]);
+        if (isTransferFrom) return (TokenAction.TRANSFER, address(0), words[2]);
+
+        if (value != 0) revert ISafeFirewallGuard.ValueNotAllowed(token, selector, value);
+        spender = address(uint160(words[0]));
+        amount = words[1];
+        if (selector == TokenSelectors.SET_APPROVAL_FOR_ALL) {
+            if (amount == 1) revert ISafeFirewallGuard.ApprovalForAllRejected(token, spender);
+            return (TokenAction.REVOCATION, spender, 0);
+        }
+        bool isApprove = selector == TokenSelectors.APPROVE;
+        if (isApprove && amount == 0) return (TokenAction.REVOCATION, spender, 0);
+        if (amount == type(uint256).max) revert ISafeFirewallGuard.UnlimitedApproval(token, spender);
+        if (spender == permit2) revert ISafeFirewallGuard.Permit2ApprovalRejected(token, amount);
+        action = isApprove && amount == 1 ? TokenAction.APPROVAL_ONE : TokenAction.APPROVAL;
     }
 
     // ---------------------------------------------------------------- module lists (ADR 0024)
@@ -206,6 +312,37 @@ contract GuardPolicy {
     }
 
     // ---------------------------------------------------------------- internal
+
+    /// @dev CAP payload: exactly `abi.encode(address token, uint256 cap)`, clean, `cap` within 192
+    ///      bits. Words: header, cap, token (ADR 0012 amendment).
+    function _decodeCap(bytes memory payload) private pure returns (bytes32, bytes32[5] memory words) {
+        ISafeFirewallGuard.ItemKind kind = ISafeFirewallGuard.ItemKind.CAP;
+        if (payload.length != 2 * ABI_WORD || !_cleanAddressWord(payload, 0)) {
+            revert ISafeFirewallGuard.PayloadNotCanonical(kind, payload.length);
+        }
+        address token = address(uint160(MemoryReader.readUint256(payload, 0)));
+        uint256 cap = MemoryReader.readUint256(payload, ABI_WORD);
+        if (cap > type(uint192).max) revert ISafeFirewallGuard.CapTooLarge(token, cap);
+        words[0] = bytes32(ConfigWords.EXISTS);
+        words[1] = bytes32(cap);
+        words[2] = bytes32(uint256(uint160(token)));
+        return (ItemKeys.cap(token), words);
+    }
+
+    /// @dev A payload that is exactly two clean address words.
+    function _addressPair(ISafeFirewallGuard.ItemKind kind, bytes memory payload)
+        private
+        pure
+        returns (address, address)
+    {
+        if (payload.length != 2 * ABI_WORD || !_cleanAddressWord(payload, 0) || !_cleanAddressWord(payload, ABI_WORD)) {
+            revert ISafeFirewallGuard.PayloadNotCanonical(kind, payload.length);
+        }
+        return (
+            address(uint160(MemoryReader.readUint256(payload, 0))),
+            address(uint160(MemoryReader.readUint256(payload, ABI_WORD)))
+        );
+    }
 
     /// @dev The fields each timelocked function may change (ADR 0024 5.2), as bits `uint8(field)`;
     ///      zero for any other selector.

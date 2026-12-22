@@ -14,4 +14,6 @@ library ConfigWords {
     uint256 internal constant COUNT_MASK = 0xff;
     uint256 internal constant BYTE_BITS = 8;
     uint256 internal constant MAX_CONSTRAINTS = 4;
+    /// @dev Items per `remove` payload or `lowerCaps` call (ADR 0023 D3 amendment).
+    uint256 internal constant MAX_ITEMS = 32;
 }

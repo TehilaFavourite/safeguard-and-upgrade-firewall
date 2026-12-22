@@ -27,7 +27,9 @@ What it enforces:
 - **Timelocked config.** Config changes are queued, wait out a delay (48h for config, 72h for the escape path), then execute. A guardian can cancel most items. Signers can cancel anything.
 - **Escape path.** Signers can always remove or replace the guard after 72h, so a bug in the guard cannot lock the Safe forever.
 - **Refund ban.** Gas refund fields must be zero, which closes a known way to pull funds through the refund mechanism.
-- **Planned:** allowlist of targets and selectors, per-token outflow caps (token bucket), and timelocked proxy upgrades bound to the new implementation's code hash.
+- **Call allowlist.** Deny by default. Every ordinary call needs a timelocked entry for its target and selector, with optional exact-word constraints, and ETH to an address with no calldata needs a value-recipient entry.
+- **Outflow caps.** ETH and each capped ERC-20 token have a token bucket that refills linearly over 24 hours. `transfer`, `transferFrom`, `approve` and `increaseAllowance` count against it, and approvals also need a timelocked spender entry. Unlimited approvals, Permit2 approvals and `setApprovalForAll(_, true)` are rejected. Exact revocations always pass. Caps can be lowered immediately with `lowerCaps`.
+- **Planned:** timelocked proxy upgrades bound to the new implementation's code hash.
 
 The full design is in [`docs/v1-spec.md`](docs/v1-spec.md), with the reasoning behind each decision in [`docs/adr/`](docs/adr/) and the threats it covers in [`docs/threat-model.md`](docs/threat-model.md).
 
@@ -40,9 +42,9 @@ The full design is in [`docs/v1-spec.md`](docs/v1-spec.md), with the reasoning b
 | 2 | Bybit stopper: delegatecall policy, refund ban, protected state check | Done |
 | 3 | Strict MultiSend decoder with fuzzing and a differential test | Done |
 | 4 | Timelock queue, escape path, guardian | Done |
-| 5 | Self-call policy (owners, threshold, modules, guard changes) | In progress |
-| 6 | Target and selector allowlist | Planned |
-| 7 | Outflow caps (ETH and ERC-20, approvals) | Planned |
+| 5 | Self-call policy (owners, threshold, modules, guard changes) | Done |
+| 6 | Target and selector allowlist | Done |
+| 7 | Outflow caps (ETH and ERC-20, approvals) | Done |
 | 8 | Timelocked proxy upgrades | Planned |
 | 9 | Install script and atomic install batch | Planned |
 | 10 | Stateful invariant suite | Planned |
@@ -97,7 +99,8 @@ Two jobs run in GitHub Actions:
 
 - Targets Safe v1.5.0 on Ethereum mainnet, with ETH and ERC-20 only.
 - Not audited. Do not use it to protect real funds.
-- Until phases 6 to 8 are done, the guard does not limit ordinary calls or outflows.
+- Until phase 8 is done, upgrades of proxies the Safe administers are not timelocked separately.
+- **Counted token calls must use exact canonical calldata.** `transfer`, `transferFrom`, `approve`, `increaseAllowance` and `setApprovalForAll` are accepted only at their exact ABI length (68 or 100 bytes) with clean address words. A wallet that appends bytes to calldata (for example attribution or tracking suffixes) must not do so for these calls, or the guard rejects them with `OutflowNotCanonical`.
 
 ## License
 

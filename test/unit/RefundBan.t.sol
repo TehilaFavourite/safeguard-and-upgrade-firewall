@@ -18,6 +18,7 @@ abstract contract RefundBanTest is FirewallTestBase {
         super.setUp();
         recipient = _eoa("recipient");
         _allowRecipient(recipient); // Phase 6: ordinary calls need an entry (I1.11 flip)
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
     }
 
     function _refundError(uint256 gasPrice, address gasToken, address refundReceiver)

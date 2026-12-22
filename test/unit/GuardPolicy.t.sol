@@ -25,6 +25,7 @@ abstract contract GuardPolicyTest is TimelockTestBase {
     function setUp() public virtual override {
         super.setUp();
         _allowRecipient(_eoa("recipient"));
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
     }
 
     // ---------------------------------------------------------------- P.Q2 codehash pin

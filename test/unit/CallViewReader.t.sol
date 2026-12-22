@@ -14,7 +14,7 @@ contract CallViewReaderHarness {
     }
 
     function selector(bytes memory buf, uint256 offset, uint256 length) external pure returns (bytes4) {
-        return CallViewReader.selector(CallViewReader.CallView({buf: buf, offset: offset, length: length}));
+        return CallViewReader.selectorOf(CallViewReader.CallView({buf: buf, offset: offset, length: length}));
     }
 }
 

@@ -374,6 +374,29 @@ abstract contract FirewallTestBase is Test {
         );
     }
 
+    /// @dev ADR 0012 amendment: `token == address(0)` is ETH.
+    function _capItem(address token, uint256 cap) internal pure returns (ConfigItem memory) {
+        return ConfigItem(ISafeFirewallGuard.ItemKind.CAP, abi.encode(token, cap));
+    }
+
+    function _spenderItem(address token, address spender) internal pure returns (ConfigItem memory) {
+        return ConfigItem(ISafeFirewallGuard.ItemKind.SPENDER, abi.encode(token, spender));
+    }
+
+    /// @dev Sets one cap through the real timelock, then waits a full refill period: a first cap
+    ///      starts with an empty bucket (ADR 0012 amendment).
+    function _setCap(address token, uint256 cap) internal {
+        ConfigItem[] memory items = new ConfigItem[](1);
+        items[0] = _capItem(token, cap);
+        _apply(items);
+        vm.warp(block.timestamp + 1 days);
+    }
+
+    /// @dev An ETH cap well above any test transfer, through the real timelock (Phase 7 fixture).
+    function _capEth() internal {
+        _setCap(address(0), 100 ether);
+    }
+
     /// @dev Applies `items` with one 48h wait (fixtures for suites that make ordinary calls).
     function _apply(ConfigItem[] memory items) internal {
         ISafeFirewallGuard.ItemKind[] memory kinds = new ISafeFirewallGuard.ItemKind[](items.length);
@@ -414,6 +437,12 @@ abstract contract FirewallTestBase is Test {
         kinds[0] = ISafeFirewallGuard.ItemKind.ALLOW_ENTRY;
         payloads[0] = _entryPayload(target, selector, allowValue, constraints);
         _applyConfig(kinds, payloads);
+    }
+
+    function _two(ConfigItem memory a, ConfigItem memory b) internal pure returns (ConfigItem[] memory items) {
+        items = new ConfigItem[](2);
+        items[0] = a;
+        items[1] = b;
     }
 
     function _one(address a) internal pure returns (address[] memory list) {

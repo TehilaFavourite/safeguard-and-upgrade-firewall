@@ -27,7 +27,9 @@ library CallViewReader {
     uint256 private constant BYTE_BITS = 8;
 
     /// @notice The first 4 bytes of the view. Reverts if the view is shorter.
-    function selector(CallView memory v) internal pure returns (bytes4) {
+    /// @dev Not named `selector`: Slither 0.11.6 takes `<library>.selector` for a function-selector
+    ///      lookup and fails to build IR for every caller (docs/slither-triage.md).
+    function selectorOf(CallView memory v) internal pure returns (bytes4) {
         _check(v, 0, SELECTOR_SIZE);
         return MemoryReader.readBytes4(v.buf, v.offset);
     }
@@ -41,7 +43,7 @@ library CallViewReader {
     /// @notice The first 4 bytes, zero-padded when the view is shorter (for error reports).
     function paddedSelector(CallView memory v) internal pure returns (bytes4 s) {
         uint256 n = v.length;
-        if (n >= SELECTOR_SIZE) return selector(v);
+        if (n >= SELECTOR_SIZE) return selectorOf(v);
         for (uint256 k = 0; k < n; k++) {
             _check(v, k, 1);
             s |= bytes4(bytes1(MemoryReader.readUint8(v.buf, v.offset + k))) >> (k * BYTE_BITS);

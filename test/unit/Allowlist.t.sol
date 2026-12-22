@@ -26,6 +26,7 @@ abstract contract AllowlistTest is TimelockTestBase {
         callLog = new CallLog();
         target = address(new RecordingTarget(callLog));
         recipient = _eoa("recipient");
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
     }
 
     // ---------------------------------------------------------------- helpers
@@ -85,8 +86,24 @@ abstract contract AllowlistTest is TimelockTestBase {
             );
     }
 
+    /// @dev `remove` payloads are arrays (ADR 0025 Phase 7 amendment).
+    struct EntryRef {
+        address target;
+        bytes4 selector;
+    }
+
+    function _entryRefs(address to, bytes4 selector) internal pure returns (bytes memory) {
+        EntryRef[] memory refs = new EntryRef[](1);
+        refs[0] = EntryRef(to, selector);
+        return abi.encode(refs);
+    }
+
     function _removeEntry(address to, bytes4 selector) internal returns (bool) {
-        return _remove(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, abi.encode(to, selector));
+        return _remove(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, _entryRefs(to, selector));
+    }
+
+    function _isTokenSelector(bytes4 s) internal pure returns (bool) {
+        return s == 0xa9059cbb || s == 0x23b872dd || s == 0x095ea7b3 || s == 0x39509351 || s == 0xa22cb465;
     }
 
     function _forbidden() internal view returns (address[5] memory) {
@@ -119,6 +136,7 @@ abstract contract AllowlistTest is TimelockTestBase {
         vm.assume(to != address(safe) && to != address(guard) && to.code.length == 0);
         vm.assume(uint160(to) > 0x10); // precompiles
         vm.assume(data.length >= 4);
+        vm.assume(!_isTokenSelector(bytes4(data))); // the outflow rules decide those (Phase 7)
         // forge-lint: disable-next-line(unsafe-typecast)
         _signedCallExpectRevert(to, 0, data, _notAllowedCall(to, bytes4(data))); // intended: selector
     }
@@ -288,7 +306,7 @@ abstract contract AllowlistTest is TimelockTestBase {
 
     function test_Allowlist_RemoveRecipientIsImmediate() public {
         _allowRecipient(recipient);
-        assertTrue(_remove(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(recipient)), "remove");
+        assertTrue(_remove(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(_one(recipient))), "remove");
         _signedCallExpectRevert(
             recipient,
             1 wei,
@@ -328,10 +346,11 @@ abstract contract AllowlistTest is TimelockTestBase {
     }
 
     function test_Remove_KindNotRemovable() public {
-        ISafeFirewallGuard.ItemKind[3] memory kinds = [
+        ISafeFirewallGuard.ItemKind[4] memory kinds = [
             ISafeFirewallGuard.ItemKind.ESCAPE,
             ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE,
-            ISafeFirewallGuard.ItemKind.EXACT_CALL
+            ISafeFirewallGuard.ItemKind.EXACT_CALL,
+            ISafeFirewallGuard.ItemKind.CAP
         ];
         for (uint256 i = 0; i < kinds.length; i++) {
             _execSignedExpectRevert(
@@ -342,6 +361,35 @@ abstract contract AllowlistTest is TimelockTestBase {
                 abi.encodeWithSelector(ISafeFirewallGuard.KindNotRemovable.selector, kinds[i])
             );
         }
+    }
+
+    function test_Remove_ArrayPayloadRemovesAll() public {
+        _apply(_two(_entryItem(target, SEL, false), _entryItem(target, OTHER_SEL, false)));
+        EntryRef[] memory refs = new EntryRef[](2);
+        refs[0] = EntryRef(target, SEL);
+        refs[1] = EntryRef(target, OTHER_SEL);
+        assertTrue(_remove(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, abi.encode(refs)), "one call");
+        _signedCallExpectRevert(target, 0, _payData(recipient, 1), _notAllowedCall(target, SEL));
+        _signedCallExpectRevert(target, 0, abi.encodeWithSelector(OTHER_SEL), _notAllowedCall(target, OTHER_SEL));
+        assertEq(guard.keyEpoch(keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.ALLOW_ENTRY, target, SEL))), 1);
+        assertEq(guard.keyEpoch(keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.ALLOW_ENTRY, target, OTHER_SEL))), 1);
+    }
+
+    function test_Remove_ArrayLengthRules() public {
+        uint256[2] memory bad = [uint256(0), 33];
+        for (uint256 i = 0; i < bad.length; i++) {
+            _execSignedExpectRevert(
+                address(guard),
+                0,
+                abi.encodeCall(
+                    ISafeFirewallGuard.remove,
+                    (ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(new address[](bad[i])))
+                ),
+                Enum.Operation.Call,
+                abi.encodeWithSelector(ISafeFirewallGuard.ArrayLengthInvalid.selector, bad[i])
+            );
+        }
+        assertTrue(_remove(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(new address[](32))), "32 items");
     }
 
     function test_Remove_ModulePathRejected() public {
@@ -713,40 +761,77 @@ abstract contract AllowlistTest is TimelockTestBase {
         }
     }
 
-    function testFuzz_RemovalPayload_EntryNonCanonicalRejected(bytes memory p, uint96 dirtTarget, uint224 dirtSel)
-        public
-    {
-        if (p.length == 64) {
-            vm.assume(dirtTarget != 0 || dirtSel != 0);
-            _setWord(p, 0, (uint256(dirtTarget) << 160) | uint160(target));
-            _setWord(p, 1, uint256(uint32(SEL)) << 224 | dirtSel);
-        }
-        vm.expectRevert(_entryNotCanonical(p.length));
-        policy.removalKey(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, p);
+    function _notCanonical(ISafeFirewallGuard.ItemKind kind, uint256 n) internal pure returns (bytes memory) {
+        return abi.encodeWithSelector(ISafeFirewallGuard.PayloadNotCanonical.selector, kind, n);
     }
 
-    function testFuzz_RemovalPayload_RecipientNonCanonicalRejected(bytes memory p, uint96 dirt) public {
-        if (p.length == 32) {
-            vm.assume(dirt != 0);
-            _setWord(p, 0, (uint256(dirt) << 160) | uint160(recipient));
-        }
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ISafeFirewallGuard.PayloadNotCanonical.selector, ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p.length
-            )
-        );
-        policy.removalKey(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p);
+    function testFuzz_RemovalPayload_EntryDirtyWordsRejected(uint96 dirtTarget, uint224 dirtSel) public {
+        vm.assume(dirtTarget != 0 || dirtSel != 0);
+        bytes memory p = _entryRefs(target, SEL);
+        _setWord(p, 2, (uint256(dirtTarget) << 160) | uint160(target));
+        _setWord(p, 3, uint256(uint32(SEL)) << 224 | dirtSel);
+        vm.expectRevert(_entryNotCanonical(p.length));
+        policy.removalKeys(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, p);
+    }
+
+    function testFuzz_RemovalPayload_RecipientDirtyWordRejected(uint96 dirt) public {
+        vm.assume(dirt != 0);
+        bytes memory p = abi.encode(_one(recipient));
+        _setWord(p, 2, (uint256(dirt) << 160) | uint160(recipient));
+        vm.expectRevert(_notCanonical(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p.length));
+        policy.removalKeys(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p);
+    }
+
+    function testFuzz_RemovalPayload_SpenderDirtyWordRejected(uint96 dirt, bool second) public {
+        vm.assume(dirt != 0);
+        address[2][] memory pairs = new address[2][](1);
+        pairs[0] = [target, recipient];
+        bytes memory p = abi.encode(pairs);
+        _setWord(p, second ? 3 : 2, (uint256(dirt) << 160) | uint160(second ? recipient : target));
+        vm.expectRevert(_notCanonical(ISafeFirewallGuard.ItemKind.SPENDER, p.length));
+        policy.removalKeys(ISafeFirewallGuard.ItemKind.SPENDER, p);
+    }
+
+    /// @dev A count that doesn't match the length: missing words, or extra ones.
+    function testFuzz_RemovalPayload_LengthMismatchRejected(uint256 count, uint256 words) public {
+        count = bound(count, 1, 32);
+        words = bound(words, 0, 70);
+        vm.assume(words != count);
+        bytes memory p = new bytes(64 + words * 32);
+        _setWord(p, 0, 0x20);
+        _setWord(p, 1, count);
+        vm.expectRevert(_notCanonical(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p.length));
+        policy.removalKeys(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p);
+    }
+
+    function testFuzz_RemovalPayload_WrongOffsetRejected(uint256 offset) public {
+        vm.assume(offset != 0x20);
+        bytes memory p = abi.encode(_one(recipient));
+        _setWord(p, 0, offset);
+        vm.expectRevert(_notCanonical(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p.length));
+        policy.removalKeys(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, p);
+    }
+
+    function testFuzz_RemovalPayload_ShortRejected(bytes memory p) public {
+        vm.assume(p.length < 64);
+        vm.expectRevert(_entryNotCanonical(p.length));
+        policy.removalKeys(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, p);
     }
 
     function test_RemovalPayload_KeysMatchFormula() public view {
-        assertEq(
-            policy.removalKey(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, abi.encode(target, SEL)),
-            keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.ALLOW_ENTRY, target, SEL))
-        );
-        assertEq(
-            policy.removalKey(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(recipient)),
-            keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.VALUE_RECIPIENT, recipient))
-        );
+        EntryRef[] memory refs = new EntryRef[](2);
+        refs[0] = EntryRef(target, SEL);
+        refs[1] = EntryRef(recipient, OTHER_SEL);
+        bytes32[] memory keys = policy.removalKeys(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, abi.encode(refs));
+        assertEq(keys.length, 2);
+        assertEq(keys[0], keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.ALLOW_ENTRY, target, SEL)));
+        assertEq(keys[1], keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.ALLOW_ENTRY, recipient, OTHER_SEL)));
+        keys = policy.removalKeys(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(_one(recipient)));
+        assertEq(keys[0], keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.VALUE_RECIPIENT, recipient)));
+        address[2][] memory pairs = new address[2][](1);
+        pairs[0] = [target, recipient];
+        keys = policy.removalKeys(ISafeFirewallGuard.ItemKind.SPENDER, abi.encode(pairs));
+        assertEq(keys[0], keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.SPENDER, target, recipient)));
     }
 }
 

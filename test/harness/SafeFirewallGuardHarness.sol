@@ -35,4 +35,43 @@ contract SafeFirewallGuardHarness is SafeFirewallGuard {
     function exposedPendingCall(bytes32 callHash) external view returns (bytes32) {
         return _pendingCalls[callHash];
     }
+
+    function exposedBucket(address token) external view returns (uint256 cap, uint256 level, uint256 updatedAt) {
+        Bucket storage b = _buckets[token];
+        return (b.cap, b.level, b.updatedAt);
+    }
+
+    // The getters lever 2 removed from production (ADR 0026 budget rule), for the tests only.
+
+    function MULTISEND_CALL_ONLY() external view returns (address) {
+        return _multiSendCallOnly;
+    }
+
+    function PERMIT2() external view returns (address) {
+        return _permit2;
+    }
+
+    function POLICY() external view returns (address) {
+        return address(_policy);
+    }
+
+    function expectedSingleton() external view returns (address) {
+        return _expectedSingleton;
+    }
+
+    function guardian() external view returns (address) {
+        return _guardian;
+    }
+
+    function keyEpoch(bytes32 key) external view returns (uint64) {
+        return _keyEpochs[key];
+    }
+
+    function exposedDelays()
+        external
+        pure
+        returns (uint256 escape, uint256 config, uint256 guardianChange, uint256 expiry)
+    {
+        return (ESCAPE_DELAY, CONFIG_DELAY, GUARDIAN_DELAY, EXPIRY_WINDOW);
+    }
 }

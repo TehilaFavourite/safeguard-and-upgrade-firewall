@@ -18,6 +18,7 @@ abstract contract DelegatecallPolicyTest is FirewallTestBase {
         super.setUp();
         recipient = _eoa("recipient");
         _allowRecipient(recipient); // Phase 6: ordinary calls need an entry (I1.11 flip)
+        _capEth(); // Phase 7: ETH value counts against a cap (O2)
     }
 
     /// @dev One packed MultiSend entry: operation (1 byte), to (20), value (32), data length (32),
