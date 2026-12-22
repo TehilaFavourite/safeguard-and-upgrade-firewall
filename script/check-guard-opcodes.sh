@@ -1,26 +1,39 @@
 #!/usr/bin/env bash
-# ADR 0020 decision 7: the guard only ever READS the Safe, through STATICCALL. Fails if the deployed
-# runtime code of SafeFirewallGuard contains CALL, DELEGATECALL or CALLCODE before the CBOR metadata.
-# (Bytes after the metadata marker are data, not reachable code.)
+# Opcode gate (runtime code before the CBOR metadata; bytes after the marker are data).
+# - SafeFirewallGuard (ADR 0020 decision 7): only ever READS other contracts, through STATICCALL.
+#   Fails on CALL, DELEGATECALL or CALLCODE.
+# - GuardPolicy (ADR 0026): stateless and inert. Fails on any external call (CALL, DELEGATECALL,
+#   CALLCODE, STATICCALL), any storage or transient-storage access (SLOAD, SSTORE, TLOAD, TSTORE),
+#   or CREATE, CREATE2, SELFDESTRUCT.
 set -euo pipefail
 
-CONTRACT="${1:-SafeFirewallGuard}"
-code=$(forge inspect "${CONTRACT}" deployedBytecode)
-code="${code#0x}"
+# Prints the opcodes of a contract's runtime code before the metadata marker.
+opcodes() {
+    local code prefix marker="a264697066735822"
+    code=$(forge inspect "$1" deployedBytecode)
+    code="${code#0x}"
+    prefix="${code%%${marker}*}"
+    if [ "${prefix}" = "${code}" ]; then
+        echo "metadata marker not found in $1 runtime code" >&2
+        exit 1
+    fi
+    cast disassemble "0x${prefix}" | awk '{print $2}'
+}
 
-# The Solidity CBOR metadata starts with a2 64 'ipfs' 58 22; everything from there on is data.
-marker="a264697066735822"
-prefix="${code%%${marker}*}"
-if [ "${prefix}" = "${code}" ]; then
-    echo "metadata marker not found in ${CONTRACT} runtime code"
-    exit 1
-fi
+count() { grep -cE "$1" <<<"$2" || true; }
 
-forbidden=$(cast disassemble "0x${prefix}" | awk '{print $2}' | grep -cE '^(CALL|DELEGATECALL|CALLCODE)$' || true)
-staticcalls=$(cast disassemble "0x${prefix}" | awk '{print $2}' | grep -cE '^STATICCALL$' || true)
-
+guard_ops=$(opcodes SafeFirewallGuard)
+forbidden=$(count '^(CALL|DELEGATECALL|CALLCODE)$' "${guard_ops}")
+staticcalls=$(count '^STATICCALL$' "${guard_ops}")
 if [ "${forbidden}" != "0" ]; then
-    echo "${CONTRACT}: ${forbidden} CALL/DELEGATECALL/CALLCODE opcode(s) in runtime code (expected 0)"
+    echo "SafeFirewallGuard: ${forbidden} CALL/DELEGATECALL/CALLCODE opcode(s) in runtime code (expected 0)"
     exit 1
 fi
-echo "opcode check: ok (${CONTRACT}: 0 CALL/DELEGATECALL/CALLCODE, ${staticcalls} STATICCALL)"
+
+policy_ops=$(opcodes GuardPolicy)
+policy_forbidden=$(grep -E '^(CALL|DELEGATECALL|CALLCODE|STATICCALL|SLOAD|SSTORE|TLOAD|TSTORE|CREATE|CREATE2|SELFDESTRUCT)$' <<<"${policy_ops}" | sort | uniq -c | xargs || true)
+if [ -n "${policy_forbidden}" ]; then
+    echo "GuardPolicy: forbidden opcode(s) in runtime code (expected none): ${policy_forbidden}"
+    exit 1
+fi
+echo "opcode check: ok (SafeFirewallGuard: 0 CALL/DELEGATECALL/CALLCODE, ${staticcalls} STATICCALL; GuardPolicy: no calls, storage, transient storage, CREATE or SELFDESTRUCT)"

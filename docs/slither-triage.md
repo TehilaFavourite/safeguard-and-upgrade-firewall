@@ -64,3 +64,11 @@ accepted entry was re-keyed to `GuardFactory.constructor` (same false positive).
 | 24 | `assembly` | `GuardFactory.deploy` | Accepted | The approved third assembly exception (ADR 0005; engineering principles): one `create2`, `memory-safe`, no `mstore`, after the hash and idempotence checks; a zero result reverts with `GuardDeployFailed`, tested. |
 | 25-26 | `encode-packed-collision` | `GuardFactory.deploy`, `predict`: `abi.encodePacked(initCode, abi.encode(config))` | Accepted | EIP-1014 defines the init code as creation code ++ constructor arguments, so packing is the required format. `initCode` is pinned by `GUARD_INITCODE_HASH` to exact bytes of a fixed length, so the boundary between the two parts can't move and two configs can't give the same bytes. |
 | 27-28 | `naming-convention` | `GuardFactory.GUARD_INITCODE_HASH`, `IGuardFactory.GUARD_INITCODE_HASH()` | Accepted | An immutable and its getter in UPPER_CASE, as #2-8. |
+
+## GuardPolicy split (2026-12-22, Slither 0.11.6)
+
+28 findings, all triaged. `GuardPolicy` has no findings of its own.
+
+| # | Detector | Location | Status | Reason |
+|---|---|---|---|---|
+| 29-30 | `naming-convention` | `ISafeFirewallGuard.POLICY()`, `SafeFirewallGuard.POLICY()` | Accepted | Getter for the immutable policy address, named like `SAFE()` and `PERMIT2()` (as #5-8). |

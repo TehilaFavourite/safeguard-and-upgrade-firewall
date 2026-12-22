@@ -171,6 +171,16 @@ guard's size. The structural answer is ADR 0026 (GuardPolicy split).
   Deploy cost: +276,467 gas (`test_Factory_GuardBoundToSafe`, 3,522,155 → 3,798,622), the calldata
   for the init code, as the plan predicted. It is paid once per Safe and once per replacement
   guard.
+  **Re-baseline (2026-12-22), GuardPolicy split.** Reason: `src/` logic changed on purpose: pure
+  computation moved into `GuardPolicy` (ADR 0026), and `FirewallConfig` gained `policy`. Base
+  commit `ffee2f4`. The guard's init code now embeds GuardPolicy's runtime code for the codehash
+  check, so it carries 2 metadata blobs; the factory's init code carries 3.
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs (init / runtime) |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0x0bc9e26a462707abe82f6914164465a8004e3e2df934f822d0e99de672dbf469` | `0xdb3581f1e4a139406744ad54c8d19762c4ab15bd4efb8557a1b7e0d99b3681e3` | 2 / 1 |
+  | `GuardFactory` | `0x753d3f065c85ec4a7d5f1b4053829db2a10a627b3153b3839359a023bd92f6b3` | `0x1eeb808e53932e42005594c84b13c24929c8c53ec0d818995d800c3372b77be5` | 3 / 1 |
+  | `GuardPolicy` | `0x6af92968c20a5979e9dc0b762812a709f57305c71e09ae8fd5116f7d3afc13a5` | `0xa2103d5ccc16060393e162db8f6a16e81b1806b6cb1ac9c077e12f4fdd9104af` | 1 / 1 |
 - **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
   reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
   with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165

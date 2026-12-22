@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 
 import {SafeFirewallGuard} from "../../src/SafeFirewallGuard.sol";
 import {ISafeFirewallGuard} from "../../src/interfaces/ISafeFirewallGuard.sol";
+import {GuardPolicy} from "../../src/GuardPolicy.sol";
 
 /// @notice I1.2 (ERC-165), symbolic. Minimal setup: supportsInterface is pure and depends only on
 ///         its argument, so no Safe is deployed and no cheatcodes run in setUp.
@@ -22,7 +23,8 @@ contract ERC165Halmos is Test {
             singleton: address(0x1002),
             multiSendCallOnly: address(0x1003),
             permit2: address(0x1004),
-            guardian: address(0x1005)
+            guardian: address(0x1005),
+            policy: address(new GuardPolicy())
         });
         guard = new SafeFirewallGuard(cfg);
     }

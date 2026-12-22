@@ -20,9 +20,15 @@ halmos --contract ERC165Halmos --function check_ERC165_RejectsOtherIds
 - `FOUNDRY_DYNAMIC_TEST_LINKING=false` is set for the run only. `foundry.toml` is unchanged.
 - Afterwards, `forge build --force` (or `forge test`) rebuilds `out/` with the default settings.
 
-The setup is deliberately minimal: five fixed non-zero placeholder addresses and
-`new SafeFirewallGuard(cfg)`. No Safe and no cheatcodes. The constructor only checks the addresses are
-non-zero and the guardian is neither zero nor the guard (`src/SafeFirewallGuard.sol:97-108`, `:624-626`).
+The setup is deliberately minimal: five fixed non-zero placeholder addresses, a real
+`new GuardPolicy()` (the constructor checks its codehash, ADR 0026), and `new SafeFirewallGuard(cfg)`.
+No Safe and no cheatcodes. The constructor only checks that the addresses are non-zero, that the
+guardian is neither zero nor the guard, and that the policy has the reviewed code
+(`src/SafeFirewallGuard.sol`, constructor).
+- Re-run 2026-12-22 after the GuardPolicy split: `[PASS] check_ERC165_RejectsOtherIds(bytes4)
+  (paths: 2, time: 0.03s, bounds: [])`. `FOUNDRY_DYNAMIC_TEST_LINKING=false` must be **exported**
+  (as above), not set only for `forge build`. Otherwise halmos's own compile links dynamically, and
+  `new` in `setUp` becomes the unsupported `deployCode` cheatcode.
 
 ## Blockers hit before the pass
 

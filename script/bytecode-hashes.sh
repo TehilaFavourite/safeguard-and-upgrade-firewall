@@ -11,7 +11,7 @@
 # creation code, and with it the guard's own metadata blob.
 set -euo pipefail
 
-CONTRACTS=(SafeFirewallGuard GuardFactory)
+CONTRACTS=(SafeFirewallGuard GuardFactory GuardPolicy)
 BLOB='a264697066735822[0-9a-f]{68}64736f6c6343[0-9a-f]{6}0033'
 
 forge build >/dev/null

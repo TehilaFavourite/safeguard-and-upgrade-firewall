@@ -226,6 +226,16 @@ failed; fork 256 tests, 189 passed and 67 failed; 0 skipped. Every test outside 
   `test_Cancellation_MarkerDoesNotLeakToNextExecution`; to the new `EscapePostOnlyTest`:
   `test_Escape_FastReturnMarkerDoesNotLeak`.
 
+## GuardPolicy split (ADR 0026)
+
+| ID | Requirement | Source | Tests |
+|---|---|---|---|
+| GP1 | The policy has exactly the reviewed code: `codehash == keccak256(type(GuardPolicy).runtimeCode)`, checked in the guard's constructor; GuardPolicy has no immutables | ADR 0026 P.Q2 | `test_Policy_CodehashMatchesRuntimeCode`, `test_Constructor_StoresPolicy`, `test_Constructor_RevertsOnPolicyWithoutCode`, `test_Constructor_RevertsOnPolicyWithOtherCode` |
+| GP2 | Plain signed and module transactions, the escape path and the cancellation never call the policy | ADR 0026 P.Q1 | `test_Policy_NotCalledBySignedTransfer`, `test_Policy_NotCalledByModuleTransaction`, `test_Policy_NotCalledByCancellation`, `test_Policy_NotCalledByEscapePath`, `test_Policy_NotCalledByCancelEscape`; control `test_Policy_CalledOnceByBatch` |
+| GP3 | With a policy that always reverts, escape, cancelEscape, cancellation and plain transfers still work, and batches fail closed | ADR 0026; I4.9 | `test_RevertingPolicy_EscapeStillWorks`, `test_RevertingPolicy_CancelEscapeStillWorks`, `test_RevertingPolicy_CancellationStillWorks`, `test_RevertingPolicy_PlainTransfersStillWork`, `test_RevertingPolicy_BatchFailsClosed` |
+| GP4 | GuardPolicy is inert: no calls, storage, transient storage, CREATE or SELFDESTRUCT | ADR 0026 | `script/check-guard-opcodes.sh` |
+| GP5 | Behaviour is unchanged: every Phase 1-5 test passes unchanged against the split | ADR 0026 | full suite, both variants |
+
 ## Phase 6: allowlist
 
 | ID | Requirement | Source | Tests |

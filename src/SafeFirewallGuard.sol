@@ -8,6 +8,7 @@ import {ITransactionGuard, IModuleGuard} from "./interfaces/ISafeGuards.sol";
 import {ISafeFirewallGuard} from "./interfaces/ISafeFirewallGuard.sol";
 import {SafeSlots} from "./libraries/SafeSlots.sol";
 import {MultiSendDecoder} from "./libraries/MultiSendDecoder.sol";
+import {GuardPolicy} from "./GuardPolicy.sol";
 import {MemoryReader} from "./libraries/MemoryReader.sol";
 
 /// @title SafeFirewallGuard
@@ -26,6 +27,9 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     address public immutable override MULTISEND_CALL_ONLY;
     /// @inheritdoc ISafeFirewallGuard
     address public immutable override PERMIT2;
+    /// @dev The shared, stateless policy (ADR 0026), reached only by STATICCALL (its functions are
+    ///      `pure`). Never called on the R1 escape or R2 cancellation path.
+    GuardPolicy private immutable _policy;
 
     /// @inheritdoc ISafeFirewallGuard
     uint256 public constant override ESCAPE_DELAY = 72 hours; // ADR 0011
@@ -51,8 +55,6 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     uint256 private constant ABI_WORD = 32;
     /// @dev The key prefix of `enableModule(m)` items: each module has its own key (ADR 0024, 5.7).
     bytes32 private constant MODULE_KEY = keccak256("safe-firewall.key.module");
-    /// @dev `SENTINEL_MODULES`, ModuleManager.sol:62.
-    address private constant SENTINEL_MODULES = address(0x1);
 
     /// @dev What the pre-check authorized for the post-check (ADR 0024, 5.2).
     enum SelfCallMode {
@@ -125,6 +127,12 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (config.multiSendCallOnly == address(0)) revert ZeroAddress("multiSendCallOnly");
         if (config.permit2 == address(0)) revert ZeroAddress("permit2");
         _requireValidGuardian(config.guardian);
+        // ADR 0026, P.Q2: the reviewed code, so the policy can't hold state or call back. Computed
+        // here, so the policy's code is in this contract's init code only.
+        bytes32 expectedPolicy = keccak256(type(GuardPolicy).runtimeCode);
+        bytes32 actualPolicy = config.policy.codehash;
+        if (actualPolicy != expectedPolicy) revert PolicyCodehashMismatch(config.policy, actualPolicy, expectedPolicy);
+        _policy = GuardPolicy(config.policy);
         SAFE = config.safe;
         MULTISEND_CALL_ONLY = config.multiSendCallOnly;
         PERMIT2 = config.permit2;
@@ -265,9 +273,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     function queueSelfCall(bytes calldata data) external override returns (bytes32 id) {
         _requireSignedPath();
         bytes memory d = data;
-        bytes4 selector = _selectorOf(d);
-        if (d.length < SELECTOR_SIZE || _maskOf(selector) == 0) revert SelfCallNotTimelocked(selector);
-        _requireCanonical(d, selector);
+        (bytes4 selector, address module) = _policy.queueableSelfCall(d);
 
         bytes32 dataHash = keccak256(d);
         bytes32 key = dataHash;
@@ -275,7 +281,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             if (SafeSlots.modules(SAFE).length + 1 > SafeSlots.MAX_MODULES) {
                 revert TooManyModules(SafeSlots.MAX_MODULES);
             }
-            key = _moduleKey(_addressWord(d, 0));
+            key = _moduleKey(module);
         }
         bytes32 pending = _pendingSelfCalls[dataHash];
         if (pending != bytes32(0) && _isLive(pending)) revert SelfCallAlreadyPending(dataHash, pending);
@@ -352,6 +358,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     }
 
     // ------------------------------------------------------------------------------------- views
+
+    /// @inheritdoc ISafeFirewallGuard
+    function POLICY() external view override returns (address) {
+        return address(_policy);
+    }
 
     /// @inheritdoc ISafeFirewallGuard
     function expectedSingleton() external view override returns (address) {
@@ -649,7 +660,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (operation != Enum.Operation.DelegateCall || to != MULTISEND_CALL_ONLY) return;
         if (value != 0) revert DelegateCallValueNotZero(value);
 
-        MultiSendDecoder.Entry[] memory entries = MultiSendDecoder.decode(data, SAFE);
+        MultiSendDecoder.Entry[] memory entries = _policy.decodeBatch(data, SAFE);
         _inBatchEntry = true;
         for (uint256 i = 0; i < entries.length; i++) {
             MultiSendDecoder.Entry memory entry = entries[i];
@@ -682,20 +693,19 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      - `disableModule`: immediate, canonical encoding (5.4, 5.10).
     ///      - A timelocked selector: a matured item for the exact calldata (5.1).
     ///      - Anything else, including setGuard/setModuleGuard without a pending escape: rejected (I5.8).
+    ///      The selector classification and the canonical check run in GuardPolicy (ADR 0026).
     function _checkSelfCall(uint256 value, bytes memory data, ExecutionPath path) private {
         bytes4 selector = _selectorOf(data);
         if (path != ExecutionPath.SIGNED || _inBatchEntry || value != 0 || data.length < SELECTOR_SIZE) {
             revert SelfCallNotAllowed(selector);
         }
-        if (selector == ISafe.disableModule.selector) {
-            _requireCanonical(data, selector);
+        (bool isDisable, uint256 mask, address prev, address module) = _policy.classifySelfCall(data);
+        if (isDisable) {
             _selfCallMode = SelfCallMode.DISABLE_MODULE;
-            _disablePrev = _addressWord(data, 0);
-            _disableTarget = _addressWord(data, 1);
+            _disablePrev = prev;
+            _disableTarget = module;
             return;
         }
-        uint256 mask = _maskOf(selector);
-        if (mask == 0) revert SelfCallNotAllowed(selector);
 
         bytes32 dataHash = keccak256(data);
         bytes32 id = _pendingSelfCalls[dataHash];
@@ -724,69 +734,15 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         }
     }
 
-    /// @dev ADR 0024 5.10: inserting the disabled module after `prev` must give back the pre-check list.
+    /// @dev ADR 0024 5.10: inserting the disabled module after `prev` must give back the pre-check list
+    ///      (rebuilt in GuardPolicy, ADR 0026).
     ///      `success == true` means `prev` pointed at it, so this holds exactly when the new list is the
     ///      old one minus that module.
     function _requireExactRemoval(address[] memory list, bytes32 modulesHash) private view {
-        address prev = _disablePrev;
-        address target = _disableTarget;
-        address[] memory restored = new address[](list.length + 1);
-        uint256 j = 0;
-        bool inserted = false;
-        if (prev == SENTINEL_MODULES) {
-            restored[j++] = target;
-            inserted = true;
-        }
-        for (uint256 i = 0; i < list.length; i++) {
-            restored[j++] = list[i];
-            if (!inserted && list[i] == prev) {
-                restored[j++] = target;
-                inserted = true;
-            }
-        }
-        if (!inserted || keccak256(abi.encode(restored)) != _snapModulesHash) {
+        (bool inserted, bytes32 restored) = _policy.restoredModulesHash(list, _disablePrev, _disableTarget);
+        if (!inserted || restored != _snapModulesHash) {
             revert ProtectedStateChanged(ProtectedField.MODULES, _snapModulesHash, modulesHash);
         }
-    }
-
-    /// @dev The fields each timelocked function may change (ADR 0024 5.2), as bits `uint8(field)`;
-    ///      zero for any other selector.
-    function _maskOf(bytes4 selector) private pure returns (uint256) {
-        if (selector == ISafe.enableModule.selector) return _bit(ProtectedField.MODULES);
-        if (selector == ISafe.setFallbackHandler.selector) return _bit(ProtectedField.FALLBACK_HANDLER);
-        if (selector == ISafe.changeThreshold.selector) return _bit(ProtectedField.THRESHOLD);
-        if (selector == ISafe.swapOwner.selector) return _bit(ProtectedField.OWNERS);
-        if (selector == ISafe.addOwnerWithThreshold.selector || selector == ISafe.removeOwner.selector) {
-            return _bit(ProtectedField.OWNERS) | _bit(ProtectedField.THRESHOLD);
-        }
-        return 0;
-    }
-
-    /// @dev I5.16 and ADR 0024 5.10: exact ABI length, and clean high bits in every address word. In all
-    ///      seven functions the address arguments are the leading ones.
-    function _requireCanonical(bytes memory data, bytes4 selector) private pure {
-        (uint256 words, uint256 addressWords) = _argShape(selector);
-        if (data.length != SELECTOR_SIZE + words * ABI_WORD) revert SelfCallNotCanonical(selector);
-        for (uint256 i = 0; i < addressWords; i++) {
-            if (MemoryReader.readUint256(data, SELECTOR_SIZE + i * ABI_WORD) >> ADDRESS_BITS != 0) {
-                revert SelfCallNotCanonical(selector);
-            }
-        }
-    }
-
-    /// @dev (ABI words, leading address words) per function, from the Safe's signatures (ISafe.sol).
-    function _argShape(bytes4 selector) private pure returns (uint256 words, uint256 addressWords) {
-        if (selector == ISafe.enableModule.selector || selector == ISafe.setFallbackHandler.selector) return (1, 1);
-        if (selector == ISafe.changeThreshold.selector) return (1, 0);
-        if (selector == ISafe.addOwnerWithThreshold.selector) return (2, 1);
-        if (selector == ISafe.disableModule.selector) return (2, 2);
-        if (selector == ISafe.removeOwner.selector) return (3, 2);
-        return (3, 3); // swapOwner
-    }
-
-    /// @dev Address argument `index`. Callers have checked the encoding is canonical.
-    function _addressWord(bytes memory data, uint256 index) private pure returns (address) {
-        return address(uint160(MemoryReader.readUint256(data, SELECTOR_SIZE + index * ABI_WORD)));
     }
 
     function _moduleKey(address module) private pure returns (bytes32) {

@@ -183,11 +183,23 @@ Guard + factory, install checker, alert bot, Bybit fork demo, runbook.
 
 ## Open v1 items (decide before writing tests)
 
-Open 2026-12-22 (GuardPolicy split, ADR 0026):
-- **P.Q1** Which pure groups move to `GuardPolicy` now: MultiSend decoding, self-call
-  classification, the `disableModule` exact-removal rebuild (measured in ADR 0026).
-- **P.Q2** Where the `GuardPolicy` address comes from (a config field, deployed by the guard, or
-  deployed by the factory).
+Open 2026-12-22 (exact-call items, ADR 0026; conflicts with earlier ADRs):
+- **G.Q1** (ADR 0015) The key `keccak256(target, data)` doesn't bind the operation, but the
+  singleton migration is a DelegateCall item with extra bindings.
+- **G.Q2** (ADR 0006) Whether upgrade-class is a flag on the allowlist entry (ADR 0006) or comes
+  from the proxy registry plus a fixed selector table.
+- **G.Q3** (ADR 0011) Whose withdrawal period sets the delay when the affected proxy isn't the
+  target (ProxyAdmin, beacon, role grants).
+- **G.Q4** (ADR 0011, ADR 0023 D6) What happens to a pending upgrade when its target's withdrawal
+  period is raised.
+- **G.Q5** (ADR 0024) Whether "I5.1-I5.17 unchanged" allows the self-call ABI (hash convention,
+  function names, `ItemKind`) to change.
+
+Open 2026-12-22 (size): **S.Q1** The projected end-of-Phase-8 guard runtime (about 22.3-26.2 KB
+after the split) is above the 22,000 B continue threshold; how to close the gap.
+
+Resolved 2026-12-22 (ADR 0026): P.Q1, all three pure groups move to `GuardPolicy`; P.Q2,
+`FirewallConfig.policy` names one shared, codehash-checked GuardPolicy per chain.
 
 Resolved 2026-12-22 (5.Q6, ADR 0024 5.9): the failure rule applies to every path that records a
 snapshot; the escape and cancellation fast paths are exempt by design (ADR 0014, I4.9); a reverted

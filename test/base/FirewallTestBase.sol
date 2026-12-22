@@ -9,6 +9,7 @@ import {Enum} from "safe-smart-account/contracts/libraries/Enum.sol";
 import {SafeProxyFactory} from "safe-smart-account/contracts/proxies/SafeProxyFactory.sol";
 
 import {ISafeFirewallGuard} from "../../src/interfaces/ISafeFirewallGuard.sol";
+import {GuardPolicy} from "../../src/GuardPolicy.sol";
 import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol";
 import {TestModule} from "../mocks/TestModule.sol";
 
@@ -62,6 +63,9 @@ abstract contract FirewallTestBase is Test {
     mapping(address owner => uint256 key) internal ownerKey;
     TestModule internal module;
     SafeFirewallGuardHarness internal guard;
+    /// @dev The shared, stateless policy contract (ADR 0026). One per chain in production; one per
+    ///      test here, deployed before any guard.
+    GuardPolicy internal policy;
     /// @dev Cancel-only guardian (ADR 0008). Set before the guard is built, so `_config()` can stay `view`.
     address internal guardianAddr;
 
@@ -74,6 +78,7 @@ abstract contract FirewallTestBase is Test {
         if (infra.singleton == address(0)) return; // variant skipped
 
         guardianAddr = _eoa("guardian");
+        policy = new GuardPolicy();
         _createOwners();
         safe = _createSafe();
         vm.deal(address(safe), SAFE_STARTING_BALANCE);
@@ -109,7 +114,8 @@ abstract contract FirewallTestBase is Test {
             singleton: infra.singleton,
             multiSendCallOnly: infra.multiSendCallOnly,
             permit2: infra.permit2,
-            guardian: guardianAddr
+            guardian: guardianAddr,
+            policy: address(policy)
         });
     }
 

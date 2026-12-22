@@ -19,6 +19,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
         address permit2;
         /// @dev Cancel-only guardian (ADR 0008). Required, never removable, != the guard (ADR 0023, D5).
         address guardian;
+        /// @dev The shared, stateless GuardPolicy (ADR 0026). Its codehash must equal
+        ///      `keccak256(type(GuardPolicy).runtimeCode)`.
+        address policy;
     }
 
     /// @notice Kinds of timelocked items (ADR 0023). Later phases append kinds.
@@ -182,6 +185,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     /// @notice A constructor argument that must be non-zero was zero.
     error ZeroAddress(string field);
 
+    /// @notice `config.policy` doesn't hold the reviewed GuardPolicy code (ADR 0026).
+    error PolicyCodehashMismatch(address policy, bytes32 actual, bytes32 expected);
+
     /// @notice A pre-hook was entered while another guarded execution was active (ADR 0005).
     error Reentrancy(ExecutionPath active);
 
@@ -204,6 +210,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
 
     /// @notice Permit2, which is never an allowed spender (ADR 0004).
     function PERMIT2() external view returns (address);
+
+    /// @notice The stateless GuardPolicy this guard STATICCALLs for pure computation (ADR 0026).
+    function POLICY() external view returns (address);
 
     // ---- timelock (ADR 0002, 0008, 0011, 0014, 0023) ----
 

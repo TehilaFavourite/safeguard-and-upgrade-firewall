@@ -114,12 +114,18 @@ bot/                           alert bot (Phase 12)
   - The 8-token transient limit.
   - Non-standard tokens: no return value, fee-on-transfer, reverting on zero.
 - **8. Administered proxy upgrades.**
+  - *(Owner, 2026-12-22, ADR 0026.)* Built on the generalised exact-call items from Phase 5, not a
+    second queue: a registry of administered proxies, a classification table giving each upgrade
+    selector its delay class (`max(7d, withdrawal period + 24h)`), and an `extcodehash` check of
+    the bound implementation at execute. Open: G.Q1-G.Q5 (`docs/v1-spec.md`).
   - `upgradeTo`/`upgradeToAndCall`, admin transfers, beacon upgrades and role grants.
   - Queued items bind the implementation address, its `extcodehash` and the initializer calldata
     hash, all re-checked at execute.
   - Withdrawal-period rules (ADR 0011).
   - Singleton migration item (ADR 0015).
 - **9. Install.**
+  - The deploy script deploys the shared `GuardPolicy` once per chain and checks its codehash
+    against `keccak256(type(GuardPolicy).runtimeCode)` (ADR 0026, P.Q2).
   - Factory, `InstallChecker`, and the `InstallBatch` script: module-list check → revoke approvals
     from the scan → `setGuard` → `setModuleGuard`. Migration is a separate transaction before the
     batch.

@@ -28,3 +28,5 @@ encode-packed-collision GuardFactory.deploy  # 25-26
 encode-packed-collision GuardFactory.predict  # 25-26
 naming-convention GuardFactory.GUARD_INITCODE_HASH  # 27-28
 naming-convention IGuardFactory.GUARD_INITCODE_HASH  # 27-28
+naming-convention ISafeFirewallGuard.POLICY  # 29-30
+naming-convention SafeFirewallGuard.POLICY  # 29-30

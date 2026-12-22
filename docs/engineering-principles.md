@@ -87,7 +87,9 @@ backlog. No open-ended design rounds.
      exceeds 24,000 B (576 B under EIP-170, owner 2026-12-22), `GuardFactory` runtime exceeds
      EIP-170's 24,576 B, or either init code exceeds EIP-3860's 49,152 B. The factory embeds the
      guard's init code in its own init code only (`docs/factory-size-plan.md`);
-   - `script/check-seam-overrides.sh` and `script/check-guard-opcodes.sh`;
+   - `script/check-seam-overrides.sh` and `script/check-guard-opcodes.sh` (the guard: no CALL,
+     DELEGATECALL or CALLCODE; `GuardPolicy`, ADR 0026: no calls of any kind, no storage or
+     transient storage, no CREATE, CREATE2 or SELFDESTRUCT);
    - `script/gas-snapshot.sh --diff` (against the previous phase), then `script/gas-snapshot.sh` to
      update;
    - `script/check-slither.sh`, with findings triaged in `docs/slither-triage.md` and
