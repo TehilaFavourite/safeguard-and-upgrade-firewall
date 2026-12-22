@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {SafeFirewallGuard} from "../../src/SafeFirewallGuard.sol";
+import {ItemKeys} from "../../src/libraries/ItemKeys.sol";
 
 /// @notice Test-only subclass. Exposes internals that production code keeps internal:
 ///         - the transient path flag (invariant I1.8);
@@ -73,5 +74,11 @@ contract SafeFirewallGuardHarness is SafeFirewallGuard {
         returns (uint256 escape, uint256 config, uint256 guardianChange, uint256 expiry)
     {
         return (ESCAPE_DELAY, CONFIG_DELAY, GUARDIAN_DELAY, EXPIRY_WINDOW);
+    }
+
+    /// @dev Phase 8: an authority's registered flag and stored (or kept) withdrawal period.
+    function exposedAuthority(address a) external view returns (bool registered, uint256 period) {
+        bytes32[5] storage words = _config[ItemKeys.authority(a)];
+        return (words[0] != bytes32(0), uint256(words[1]));
     }
 }

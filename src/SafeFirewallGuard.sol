@@ -16,6 +16,7 @@ import {ConfigWords} from "./libraries/ConfigWords.sol";
 import {OutflowMap} from "./libraries/OutflowMap.sol";
 import {BucketMath} from "./libraries/BucketMath.sol";
 import {TokenSelectors} from "./libraries/TokenSelectors.sol";
+import {UpgradeSelectors} from "./libraries/UpgradeSelectors.sol";
 
 /// @title SafeFirewallGuard
 /// @notice Transaction guard and module guard bound to a single Safe v1.5.0 (ADR 0001, ADR 0007).
@@ -58,12 +59,19 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     uint256 private constant TOKEN_HEAD_WORDS = 3;
     /// @dev ETH's bucket (ADR 0012 amendment).
     address private constant ETH = address(0);
+    /// @dev upgradeDelay(wp) = max(UPGRADE_MIN_DELAY, wp + EXIT_MARGIN) (ADR 0011).
+    uint256 private constant UPGRADE_MIN_DELAY = 7 days;
+    uint256 private constant EXIT_MARGIN = 24 hours;
+    /// @dev An EIP-7702 delegation designator: `0xef0100 ‖ address`, 23 bytes (8.Q4).
+    uint256 private constant DELEGATION_LENGTH = 23;
+    bytes3 private constant DELEGATION_PREFIX = 0xef0100;
 
     /// @dev What the pre-check authorized for the post-check (ADR 0024, 5.2).
     enum SelfCallMode {
         NONE,
         ITEM, // a matured timelocked item: field mask, consumed on success
-        DISABLE_MODULE // immediate: exact after-value, epoch advanced on success
+        DISABLE_MODULE, // immediate: exact after-value, epoch advanced on success
+        MIGRATION // a matured migration item: slot 0 may become the bound singleton (ADR 0015)
     }
 
     /// @dev Which fast path the pre-check took; the post-hook skips the comparison for both.
@@ -98,7 +106,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     mapping(bytes32 callHash => bytes32 id) internal _pendingCalls;
     /// @dev Live config values per key, in the `ConfigWords` layout (ADR 0025, ADR 0026 S.Q2). A zero
     ///      header means "not set".
-    mapping(bytes32 key => bytes32[5]) private _config;
+    mapping(bytes32 key => bytes32[5]) internal _config;
     /// @dev What a queued config item writes to `_config[item.key]` when it executes.
     mapping(bytes32 id => bytes32[5]) private _pendingWords;
 
@@ -308,21 +316,42 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             id = _queue(kind, ItemKeys.guardian(), p);
             _guardianChanges[id] = newGuardian;
         } else if (kind == ItemKind.EXACT_CALL) {
-            (bytes32 key, bytes4 selector) = _policy.decodeExactCall(p, SAFE);
-            if (selector == ISafe.enableModule.selector && SafeSlots.modules(SAFE).length + 1 > SafeSlots.MAX_MODULES) {
-                revert TooManyModules(SafeSlots.MAX_MODULES);
+            (GuardPolicy.ExactCallClass cls, bytes32 key, bytes4 selector, bytes32[5] memory words) =
+                _policy.decodeExactCall(p, SAFE);
+            uint256 delay = ESCAPE_DELAY;
+            if (cls == GuardPolicy.ExactCallClass.SELF_CALL) {
+                if (
+                    selector == ISafe.enableModule.selector
+                        && SafeSlots.modules(SAFE).length + 1 > SafeSlots.MAX_MODULES
+                ) revert TooManyModules(SafeSlots.MAX_MODULES);
+            } else if (cls == GuardPolicy.ExactCallClass.UPGRADE) {
+                // P8.4: the target must be registered; the delay comes from its current period.
+                delay = _upgradeDelay(_registeredPeriod(_addressOf(words[3]), selector));
+            } else {
+                // MIGRATION (ADR 0015): the bound singleton must exist too, as the code under review.
+                _requireBoundCode(_addressOf(words[3]), words[4]);
             }
-            bytes32 callHash = keccak256(p);
+            // P8.13: an implementation or migration contract must already exist with the bound code.
+            if (words[1] != bytes32(0)) _requireBoundCode(_addressOf(words[1]), words[2]);
+            bytes32 callHash = words[0];
             bytes32 pending = _pendingCalls[callHash];
             if (pending != bytes32(0) && _isLive(pending)) revert CallAlreadyPending(callHash, pending);
-            id = _queue(kind, key, p);
+            id = _queueAt(kind, key, p, delay);
             _pendingCalls[callHash] = id;
+            _pendingWords[id] = words;
         } else {
             // Config kinds (ADR 0025). GuardPolicy rejects every other kind with KindNotQueueable,
             // so escapes are queued only through queueEscape (R1).
             (bytes32 key, bytes32[5] memory words) =
                 _policy.decodeConfig(kind, p, [SAFE, address(this), _multiSendCallOnly, _permit2]);
-            id = _queue(kind, key, p);
+            uint256 delay = CONFIG_DELAY;
+            // ADR 0011: lowering a period (registered or kept after deregistration, 8.Q1) waits the
+            // upgrade delay of the stored period.
+            if (kind == ItemKind.AUTHORITY) {
+                uint256 stored = uint256(_config[key][1]);
+                if (uint256(words[1]) < stored) delay = _upgradeDelay(stored);
+            }
+            id = _queueAt(kind, key, p, delay);
             _pendingWords[id] = words;
         }
     }
@@ -351,8 +380,13 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             emit Executed(id, kind);
             _setCap(address(uint160(uint256(words[2]))), uint256(words[1]));
         } else {
-            _config[item.key] = _pendingWords[id];
+            bytes32 key = item.key;
+            bytes32[5] storage words = _pendingWords[id];
+            // ADR 0011: a raise (or an equal or higher re-registration) cancels pending lowerings.
+            bool raise = kind == ItemKind.AUTHORITY && uint256(words[1]) >= uint256(_config[key][1]);
+            _config[key] = words;
             emit Executed(id, kind);
+            if (raise) _advanceKeyEpoch(key);
         }
     }
 
@@ -364,7 +398,14 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _requireSignedPath();
         bytes32[] memory keys = _policy.removalKeys(kind, payload);
         for (uint256 i = 0; i < keys.length; i++) {
-            delete _config[keys[i]];
+            bytes32[5] storage words = _config[keys[i]];
+            if (kind == ItemKind.AUTHORITY) {
+                // 8.Q1: clear the flag, keep the period, and kill pending upgrades for good.
+                words[0] = bytes32(0);
+                _advanceKeyEpoch(ItemKeys.upgrade(_addressOf(words[2])));
+            } else {
+                delete _config[keys[i]];
+            }
             _advanceKeyEpoch(keys[i]);
         }
     }
@@ -456,11 +497,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ) internal virtual {
         if (operation == Enum.Operation.DelegateCall) {
             if (path == ExecutionPath.MODULE) revert ModuleDelegateCallNotAllowed(to);
-            if (to != _multiSendCallOnly) revert DelegateCallNotAllowed(to);
+            if (to != _multiSendCallOnly) _checkMigration(to, data);
             return;
         }
         if (to == SAFE) _checkSelfCall(value, data, path);
-        else if (to != address(this)) _checkOrdinaryCall(to, value, data);
+        else if (to != address(this)) _checkOrdinaryCall(to, value, data, path);
     }
 
     /// @dev Step 10 for a Call to any other target, in the order of ADR 0004's Phase 7 amendment:
@@ -471,13 +512,17 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      `value` counts against ETH's. GuardPolicy does the token decoding (ADR 0026, lever 1); the
     ///      selector pre-filter keeps that STATICCALL off plain transfers and other calls (P.Q1). Totals go to the transient
     ///      map and are debited in the post-check, on success only (ADR 0005, ADR 0012).
-    function _checkOrdinaryCall(address to, uint256 value, CallViewReader.CallView memory data) private {
+    function _checkOrdinaryCall(address to, uint256 value, CallViewReader.CallView memory data, ExecutionPath path)
+        private
+    {
         // An ordinary call is NONE with no spender and nothing counted, unless classified below.
         GuardPolicy.TokenAction action = GuardPolicy.TokenAction.NONE;
         address spender = address(0);
         uint256 amount = 0;
         if (data.length >= SELECTOR_SIZE) {
             bytes4 selector = CallViewReader.selectorOf(data);
+            // Table T decides upgrades before anything else, never an entry (G.Q2, P8.1-P8.2).
+            if (UpgradeSelectors.isUpgradeClass(selector)) return _checkUpgradeCall(to, value, data, path, selector);
             if (TokenSelectors.isRecognised(selector)) {
                 (action, spender, amount) =
                     _policy.classifyTokenCall(to, selector, data.length, _tokenHeadWords(data), value, _permit2);
@@ -491,6 +536,73 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         }
         if (action != GuardPolicy.TokenAction.NONE) OutflowMap.add(to, amount);
         if (value != 0) OutflowMap.add(ETH, value);
+    }
+
+    /// @dev A T selector (ADR 0006 Phase 8 amendment): the target must be registered, and the call
+    ///      must be a top-level signed Call with `value == 0` matching a matured UPGRADE item. It
+    ///      executes once `now >= max(eta, queuedAt + upgradeDelay(current period))` (G.Q4), and the
+    ///      bound implementation's code is re-checked (8.Q4). The item is consumed on success, and
+    ///      no protected Safe state may change (mask 0).
+    function _checkUpgradeCall(
+        address to,
+        uint256 value,
+        CallViewReader.CallView memory data,
+        ExecutionPath path,
+        bytes4 selector
+    ) private {
+        uint256 period = _registeredPeriod(to, selector);
+        if (path != ExecutionPath.SIGNED || _inBatchEntry || value != 0) revert UpgradeCallNotAllowed(to, selector);
+        // Top-level only, so the view is the whole calldata (as for self-calls).
+        bytes32 callHash = keccak256(abi.encode(to, Enum.Operation.Call, data.buf));
+        bytes32 id = _pendingCalls[callHash];
+        if (id == bytes32(0)) revert CallNotQueued(callHash);
+        _requireExecutable(id);
+        uint256 readyAt = _items[id].queuedAt + _upgradeDelay(period);
+        if (block.timestamp < readyAt) revert NotMatured(id, uint64(readyAt));
+        bytes32[5] storage words = _pendingWords[id];
+        if (words[1] != bytes32(0)) _requireBoundCode(_addressOf(words[1]), words[2]);
+        _selfCallMode = SelfCallMode.ITEM;
+        _selfCallItem = id;
+        _selfCallMask = 0;
+    }
+
+    /// @dev A top-level signed DelegateCall to anything but MultiSendCallOnly runs only as a matured
+    ///      MIGRATION item for the exact `(to, DelegateCall, data)` (ADR 0015, G.Q1). Batch entries
+    ///      can't be DelegateCalls (MultiSendDecoder), so the view is the whole calldata.
+    function _checkMigration(address to, CallViewReader.CallView memory data) private {
+        bytes32 id = _pendingCalls[keccak256(abi.encode(to, Enum.Operation.DelegateCall, data.buf))];
+        if (id == bytes32(0)) revert DelegateCallNotAllowed(to);
+        _requireExecutable(id);
+        _requireBoundCode(to, _pendingWords[id][2]);
+        _selfCallMode = SelfCallMode.MIGRATION;
+        _selfCallItem = id;
+        _selfCallMask = 0;
+    }
+
+    /// @dev The stored period of a registered authority; reverts if it isn't registered (G.Q2).
+    function _registeredPeriod(address target, bytes4 selector) private view returns (uint256) {
+        bytes32[5] storage words = _config[ItemKeys.authority(target)];
+        if (words[0] == bytes32(0)) revert UpgradeTargetNotRegistered(target, selector);
+        return uint256(words[1]);
+    }
+
+    /// @dev ADR 0011: `max(7 days, period + 24 hours)`. The period is at most 365 days (8.Q5).
+    function _upgradeDelay(uint256 period) private pure returns (uint256) {
+        uint256 withMargin = period + EXIT_MARGIN;
+        return withMargin > UPGRADE_MIN_DELAY ? withMargin : UPGRADE_MIN_DELAY;
+    }
+
+    /// @dev 8.Q4: non-empty code with exactly the bound hash, and not an EIP-7702 designator.
+    function _requireBoundCode(address account, bytes32 expected) private view {
+        bytes32 actual = account.codehash;
+        if (account.code.length == 0 || actual != expected) revert BoundCodeMismatch(account, expected, actual);
+        if (account.code.length == DELEGATION_LENGTH && bytes3(account.code) == DELEGATION_PREFIX) {
+            revert BoundCodeIsDelegation(account);
+        }
+    }
+
+    function _addressOf(bytes32 word) private pure returns (address) {
+        return address(uint160(uint256(word)));
     }
 
     /// @dev The first TOKEN_HEAD_WORDS head words the view holds, zero past its end. GuardPolicy
@@ -538,8 +650,20 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      mask may differ; with `disableModule`, the module list must be exactly the pre-check list
     ///      minus that module (5.10). The post-hook clears both before a failed execution (5.9).
     function _compareProtectedState() internal view virtual {
-        _requireUnchanged(ProtectedField.SINGLETON, _word(_expectedSingleton), _word(SafeSlots.masterCopy(SAFE)));
         SelfCallMode mode = _selfCallMode;
+        bytes32 expectedSingleton = _word(_expectedSingleton);
+        if (mode == SelfCallMode.MIGRATION) {
+            // ADR 0015: slot 0 may become only the bound singleton, whose code is re-checked, and only
+            // with the module guard still this guard. The guard slot is compared below with mask 0,
+            // and it held this guard at the pre-check, because the Safe called this guard.
+            bytes32[5] storage words = _pendingWords[_selfCallItem];
+            expectedSingleton = words[3];
+            _requireBoundCode(_addressOf(words[3]), words[4]);
+            bytes32 self = _word(address(this));
+            bytes32 moduleGuard = SafeSlots.word(SAFE, SafeSlots.MODULE_GUARD_SLOT);
+            if (moduleGuard != self) revert ProtectedStateChanged(ProtectedField.MODULE_GUARD, self, moduleGuard);
+        }
+        _requireUnchanged(ProtectedField.SINGLETON, expectedSingleton, _word(SafeSlots.masterCopy(SAFE)));
         uint256 mask = mode == SelfCallMode.ITEM ? _selfCallMask : 0;
         _compareField(mask, ProtectedField.GUARD, _snapGuard, SafeSlots.word(SAFE, SafeSlots.GUARD_SLOT));
         _compareField(
@@ -567,8 +691,13 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     /// @dev Queues an item: ETA = now + class delay; expires EXPIRY_WINDOW after the ETA; records the
     ///      key's current epoch (ADR 0023, D1 and D6).
     function _queue(ItemKind kind, bytes32 key, bytes memory payload) internal returns (bytes32 id) {
+        id = _queueAt(kind, key, payload, _delay(kind));
+    }
+
+    /// @dev As `_queue`, with the delay given: upgrade and AUTHORITY items compute theirs (ADR 0011).
+    function _queueAt(ItemKind kind, bytes32 key, bytes memory payload, uint256 delay) private returns (bytes32 id) {
         id = keccak256(abi.encode(kind, key, payload, _queueNonce++));
-        uint64 eta = uint64(block.timestamp + _delay(kind));
+        uint64 eta = uint64(block.timestamp + delay);
         uint64 expiresAt = uint64(eta + EXPIRY_WINDOW);
         _items[id] = Item({
             kind: kind,
@@ -577,6 +706,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             eta: eta,
             expiresAt: expiresAt,
             keyEpoch: _keyEpochs[key],
+            queuedAt: uint64(block.timestamp),
             payloadHash: keccak256(payload)
         });
         emit Queued(id, kind, key, eta, expiresAt, payload);
@@ -834,11 +964,13 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      module's key epoch.
     function _settleSelfCall() private {
         SelfCallMode mode = _selfCallMode;
-        if (mode == SelfCallMode.ITEM) {
+        if (mode == SelfCallMode.ITEM || mode == SelfCallMode.MIGRATION) {
             bytes32 id = _selfCallItem;
             Item storage item = _items[id];
             item.status = ItemStatus.EXECUTED;
             _clearPendingCall(id, item);
+            // P8.10: the only write to `_expectedSingleton` after construction.
+            if (mode == SelfCallMode.MIGRATION) _expectedSingleton = _addressOf(_pendingWords[id][3]);
             emit Executed(id, ItemKind.EXACT_CALL);
         } else if (mode == SelfCallMode.DISABLE_MODULE) {
             _advanceKeyEpoch(ItemKeys.module(_disableTarget));
@@ -856,10 +988,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         }
     }
 
-    /// @dev An EXACT_CALL item's payload hash is its call hash (canonical payload, G.Q1).
+    /// @dev An EXACT_CALL item's call hash is the first word GuardPolicy returned (G.Q1, 8.Q2).
     function _clearPendingCall(bytes32 id, Item storage item) private {
         if (item.kind != ItemKind.EXACT_CALL) return;
-        if (_pendingCalls[item.payloadHash] == id) delete _pendingCalls[item.payloadHash];
+        bytes32 callHash = _pendingWords[id][0];
+        if (_pendingCalls[callHash] == id) delete _pendingCalls[callHash];
     }
 
     function _bit(ProtectedField field) private pure returns (uint256) {
@@ -956,10 +1089,11 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         return item.status == ItemStatus.QUEUED && block.timestamp < item.expiresAt;
     }
 
+    /// @dev Only queueEscape and the guardian change reach here (the harness also queues config
+    /// kinds); exact calls and config items pass their delay to _queueAt.
     function _delay(ItemKind kind) private pure returns (uint256) {
         if (kind == ItemKind.ESCAPE) return ESCAPE_DELAY;
         if (kind == ItemKind.GUARDIAN_CHANGE) return GUARDIAN_DELAY;
-        if (kind == ItemKind.EXACT_CALL) return ESCAPE_DELAY; // ADR 0016: the 72h escape class
         return CONFIG_DELAY;
     }
 

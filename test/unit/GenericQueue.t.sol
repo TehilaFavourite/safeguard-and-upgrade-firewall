@@ -5,6 +5,7 @@ import {IOwnerManager} from "safe-smart-account/contracts/interfaces/IOwnerManag
 import {Enum} from "safe-smart-account/contracts/libraries/Enum.sol";
 
 import {ISafeFirewallGuard} from "../../src/interfaces/ISafeFirewallGuard.sol";
+import {GuardPolicy} from "../../src/GuardPolicy.sol";
 import {SelfCallTestBase} from "../base/SelfCallTestBase.sol";
 import {LocalSafe} from "../base/LocalSafe.t.sol";
 import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
@@ -234,11 +235,28 @@ abstract contract GenericQueueTest is SelfCallTestBase {
         );
     }
 
+    /// @dev 8.Q2: each class has one head shape. A self-call with the upgrade head (offset 0x80 and
+    ///      a zero binding word) is otherwise well formed, so only the per-class offset check
+    ///      rejects it. Without that check, two payloads would map to the same call hash.
+    function test_ExactPayload_SelfCallWithUpgradeHeadRejected() public {
+        bytes memory data = _changeThresholdData(1);
+        bytes memory tail = abi.encode(data); // [0x20][length][data, padded]
+        bytes memory payload = abi.encodePacked(abi.encode(address(safe), uint256(0), uint256(0x80), uint256(0)));
+        for (uint256 i = WORD; i < tail.length; i++) {
+            payload = bytes.concat(payload, tail[i]);
+        }
+        _expectPolicyRevert(payload, _exactNotCanonical(payload.length));
+        _queueExpectRevert(ISafeFirewallGuard.ItemKind.EXACT_CALL, payload, _exactNotCanonical(payload.length));
+    }
+
     // ---------------------------------------------------------------- G.Q1 hash identity
 
     function testFuzz_ExactPayload_CanonicalAccepted(uint256 threshold) public view {
         bytes memory data = _changeThresholdData(threshold);
-        (bytes32 key, bytes4 selector) = policy.decodeExactCall(_selfCallPayload(data), address(safe));
+        (GuardPolicy.ExactCallClass cls, bytes32 key, bytes4 selector, bytes32[5] memory words) =
+            policy.decodeExactCall(_selfCallPayload(data), address(safe));
+        assertEq(uint8(cls), uint8(GuardPolicy.ExactCallClass.SELF_CALL), "class");
+        assertEq(words[0], keccak256(_selfCallPayload(data)), "the call hash is the payload hash for a self-call");
         assertEq(selector, IOwnerManager.changeThreshold.selector, "selector");
         assertEq(
             key,

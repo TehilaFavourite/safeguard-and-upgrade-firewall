@@ -56,6 +56,14 @@ abstract contract KeysTest is SelfCallTestBase {
         );
     }
 
+    function test_Keys_AuthorityAndUpgrade() public {
+        address a = _eoa("authority");
+        assertEq(
+            _key(_queueKind(ISafeFirewallGuard.ItemKind.AUTHORITY, abi.encode(a, uint256(0)))),
+            keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.AUTHORITY, a))
+        );
+    }
+
     function test_Keys_SpenderAndCap() public {
         address t = _eoa("t");
         address s = _eoa("s");

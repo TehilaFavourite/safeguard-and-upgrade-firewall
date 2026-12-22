@@ -222,6 +222,18 @@ guard's size. The structural answer is ADR 0026 (GuardPolicy split).
   | `GuardPolicy` | `0x39c149b0b8a3bd7fb5495f9b21b119e9af1744fc73be867ea26e31d4c73fb890` | `0x99533b09b9f341a80cb59011d41c233cf9a53e4465c27a25ff0906fc74cf9b92` | 1 / 1 |
 
   The factory runtime hash is unchanged again, for the same reason.
+- **Re-baseline (2026-12-22), Phase 8 upgrades and migration.** Reason: `src/` logic changed on
+  purpose. Phase 8 adds the AUTHORITY kind and the UPGRADE key family, the shared `UpgradeSelectors`
+  table, upgrade-class calls as matured exact-call items with code binding (ADR 0006, 0011
+  amendments), and the singleton-migration item (ADR 0015).
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs (init / runtime) |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0x63610fed05556e581c7824ebae06e9fd255da84caed0839bc41397dc07a7baa0` | `0x5059f8a1516c8d7039fb808c5020aecc1df705e3b174c09a417b1ad22e014f10` | 2 / 1 |
+  | `GuardFactory` | `0x08cd867e772253e3e52e156edee992ebfb8746c488b06af71d142131a0ac1762` | `0x1eeb808e53932e42005594c84b13c24929c8c53ec0d818995d800c3372b77be5` | 3 / 1 |
+  | `GuardPolicy` | `0x15b9c43e59780d3834a3013db62853e625ac22803903f6ccdd86f0fededcf031` | `0x71697d5e637a79bbfc5a1a09bc44442096c55f064fbd950803b80592977bba9a` | 1 / 1 |
+
+  The factory runtime hash is unchanged again, for the same reason.
 - **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
   reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
   with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165

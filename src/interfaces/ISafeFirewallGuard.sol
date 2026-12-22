@@ -32,7 +32,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
         EXACT_CALL, // timelocked exact call; a self-call is target == SAFE (ADR 0024, ADR 0026), 72h
         VALUE_RECIPIENT, // value recipient for empty-calldata transfers (ADR 0017, ADR 0025), 48h
         SPENDER, // approval spender for one token (ADR 0004 amendment), 48h
-        CAP // outflow cap for one token; address(0) is ETH (ADR 0012 amendment), 48h
+        CAP, // outflow cap for one token; address(0) is ETH (ADR 0012 amendment), 48h
+        AUTHORITY // upgrade authority and its withdrawal period (ADR 0025 Phase 8 amendment); 48h, or
+        // upgradeDelay(stored period) for a lowering (ADR 0011 amendment)
     }
 
     /// @notice Key families (ADR 0023 D6 amendment). Every timelock key is
@@ -46,7 +48,9 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
         ALLOW_ENTRY, // (target, selector)
         VALUE_RECIPIENT, // (target)
         SPENDER, // (token, spender)
-        CAP // (token)
+        CAP, // (token)
+        AUTHORITY, // (authority): registry items, advanced by raises and deregistration (8.Q1)
+        UPGRADE // (target): every upgrade item for the target, advanced by deregistration (8.Q1)
     }
 
     /// @notice One allowlist constraint: head word `index` (calldata offset `4 + 32 * index`) must
@@ -72,6 +76,7 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
         uint64 eta;
         uint64 expiresAt;
         uint64 keyEpoch;
+        uint64 queuedAt; // G.Q4: upgrades re-check queuedAt + upgradeDelay(current period)
         bytes32 payloadHash;
     }
 
@@ -216,6 +221,23 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     error ArrayLengthInvalid(uint256 length);
     /// @notice `lowerCaps` with arrays of different lengths.
     error ArrayLengthMismatch(uint256 tokens, uint256 caps);
+
+    // ---- Phase 8: upgrades and migration (ADR 0006, 0011, 0015 amendments) ----
+
+    /// @notice A T selector on a target that isn't a registered authority (G.Q2, fail closed), or
+    ///         an upgrade queued for one.
+    error UpgradeTargetNotRegistered(address target, bytes4 selector);
+    /// @notice A T selector on a registered authority outside a top-level signed call with
+    ///         `value == 0` (P8.1).
+    error UpgradeCallNotAllowed(address target, bytes4 selector);
+    /// @notice Upgrade calldata that isn't the canonical encoding for its selector (8.Q2).
+    error UpgradeCallNotCanonical(bytes4 selector, uint256 length);
+    /// @notice Bound code is missing or has another `extcodehash` (8.Q4).
+    error BoundCodeMismatch(address account, bytes32 expected, bytes32 actual);
+    /// @notice Bound code is an EIP-7702 delegation designator (8.Q4).
+    error BoundCodeIsDelegation(address account);
+    /// @notice A withdrawal period over 365 days (8.Q5).
+    error PeriodTooLarge(uint256 period);
 
     /// @notice A signed transaction set a gas refund field (ADR 0010).
     error RefundNotAllowed(uint256 gasPrice, address gasToken, address refundReceiver);

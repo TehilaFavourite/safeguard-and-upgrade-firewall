@@ -44,4 +44,14 @@ library ItemKeys {
     function cap(address token) internal pure returns (bytes32) {
         return keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.CAP, token));
     }
+
+    /// @dev Registry items for an upgrade authority (ADR 0025 Phase 8 amendment).
+    function authority(address authority_) internal pure returns (bytes32) {
+        return keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.AUTHORITY, authority_));
+    }
+
+    /// @dev Every upgrade item for `target`; advanced by deregistration (ADR 0011 amendment, 8.Q1).
+    function upgrade(address target) internal pure returns (bytes32) {
+        return keccak256(abi.encode(ISafeFirewallGuard.KeyFamily.UPGRADE, target));
+    }
 }

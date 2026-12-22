@@ -95,3 +95,16 @@ surfaced it because `_checkOrdinaryCall`, now blind, is the only caller of `_che
 | 37-38 | `timestamp` | `SafeFirewallGuard.queue`, `queueEscape`: `pending != 0 && _isLive(pending)` | Accepted, as #13-16 | **Correction:** the Phase 6 entries for #13 (`queueEscape`) and #23 (`queue`) said Slither "no longer reports" them, and they were pruned. That came from #31: with one function's IR missing, Slither stopped propagating the timestamp dependence through `_isLive`. The reasoning in #13-16 and #23 applies unchanged. |
 | 39-42 | `uninitialized-local` | `_checkOrdinaryCall.{action,spender,amount}`, `GuardPolicy.removalKeys.itemWords` | **Fixed** | The defaults are now explicit (`TokenAction.NONE`, `address(0)`, `0`; `itemWords = 2` with VALUE_RECIPIENT as the exception), with no behaviour change. |
 | 2-8, 19-22, 29-30 | `naming-convention` | `MULTISEND_CALL_ONLY`, `PERMIT2`, `POLICY` (guard and interface), the four delay constants (interface) | **Pruned** | Lever 2 (ADR 0026 budget rule) removed these getters. The immutables are now `internal` and named `_multiSendCallOnly`, `_permit2` and `_policy`. `SAFE` (#2, #5) and `IGuardFactory.VERSION` stay. |
+
+## Phase 8 (2026-12-22, Slither 0.11.6)
+
+No IR errors (the gate checks the log). Two changes were made to the code, the rest is triaged.
+
+| # | Detector | Location | Status | Reason |
+|---|---|---|---|---|
+| 10 | `immutable-states` | `SafeFirewallGuard._expectedSingleton` | **Resolved** | A matured, executed MIGRATION item writes it (ADR 0015, `_settleSelfCall`), so it has to be storage. Slither no longer reports it. Entry pruned. |
+| 43 | `timestamp` | `SafeFirewallGuard._checkUpgradeCall`: `block.timestamp < readyAt` | Accepted, as #13-16 | The upgrade delay is wall-clock time, `max(7 days, period + 24h)` (ADR 0011). A shift of seconds is negligible. The boundary is tested at `readyAt - 1` (`test_ProxyUpgrade_AtExtendedBoundaryMinusOneReverts`) and at `readyAt`. |
+| 44-45 | `unused-return` | `GuardPolicy._isTableSelector`, `_upgradeBinding`: tuple from `UpgradeSelectors.shape` | Accepted | `shape` returns the whole row for a selector, and each caller destructures only the fields it uses. Nothing is dropped by mistake: the unnamed fields aren't needed at that point. |
+| 46 | `unused-return` | `GuardPolicy.decodeConfig`: `UpgradeSelectors.shape` | **Fixed** | It now calls `_isTableSelector`, with no behaviour change. |
+| 47 | `divide-before-multiply` | `GuardPolicy._upgradeImpl`: `(length + 31) / 32 * 32` | Accepted (intended) | It rounds the `bytes` length up to whole words, as the ABI pads it. Truncating is the point. `length <= n` is checked first, so the addition can't overflow. Covered by `testFuzz_UpgradeData_AndCallNonCanonicalBytesRejected` and the canonical `*AndCall` tests. |
+| 48-49 | `cyclomatic-complexity` | `GuardPolicy.decodeExactCall` (13), `_upgradeImpl` (12) | Accepted | Linear decoders with one revert per malformed case, as #35. `decodeExactCall` was already split once (`_isTableSelector`, `_upgradeBinding`) for stack depth. Splitting further would spread the canonical rules across helpers. Every branch is covered (`check-coverage-complete.sh`, 100%). |
