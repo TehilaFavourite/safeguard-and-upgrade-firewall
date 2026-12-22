@@ -49,3 +49,6 @@ check alone is **not** sufficient: a hook called mid-execution does see an activ
 - **Amended (owner, 2026-12-22, Phase 6, 6.Q5):** `remove` joins the closed list, which becomes
   `queueEscape`, `cancelEscape`, `queue`, `execute`, `cancel`, `remove`. It is signed path only,
   like the others.
+- **Amended (owner, 2026-12-22, Phase 7, 7.Q3):** `lowerCaps` joins the closed list, which becomes
+  `queueEscape`, `cancelEscape`, `queue`, `execute`, `cancel`, `remove`, `lowerCaps` (7 entries).
+  It is signed path only.

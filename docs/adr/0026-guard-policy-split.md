@@ -245,8 +245,10 @@ S.Q1's rule, the consolidation was not implemented and the choice went back to t
 - **Budget rule:** at every phase boundary, report the measured guard size and a revised
   projection. If the projection's top end is over 23,500 B, apply these levers in order and
   re-measure after each:
-  1. move more pure computation into GuardPolicy (bucket arithmetic, ERC-20 amount decoding, the
-     upgrade-class table lookup);
+  1. move more pure computation into GuardPolicy (ERC-20 amount decoding, the upgrade-class table
+     lookup). Bucket arithmetic was removed from this list in Phase 7 (7.Q5 A). Inlined in the
+     guard it measured 96 B smaller than the STATICCALL version, and keeping it out of the policy
+     preserves P.Q1, GP2 and GP3 for ETH transfers;
   2. trim view functions, keeping `getItem`;
   3. if still over, stop. A second contract for config storage is the owner's decision.
 - **Minor choices approved:** `PayloadNotCanonical(kind, length)`; `KindNotQueueable`;
@@ -300,3 +302,42 @@ GuardPolicy (+2,130 B there).
 
 The top end is under 23,500 B. Lever 1 stays binding for Phases 7 and 8 as recorded above. Lever 2
 is not needed.
+
+## Budget check: Phase 7 boundary (2026-12-22)
+
+Measured (forge 1.8.5, 200 runs):
+
+| Point | Guard runtime (B) | Notes |
+|---|---|---|
+| Phase 6 | 17,800 | |
+| Phase 7, 7.Q5 A + `AmountTooLarge` | 21,400 | +3,600 (the +3,625 B the owner cited was measured with the arithmetic still in GuardPolicy). Estimate was +1,950-2,700 |
+| Lever 2 applied | 21,043 | −357 B. Ten getters removed (`MULTISEND_CALL_ONLY`, `PERMIT2`, `POLICY`, `expectedSingleton`, `guardian`, `keyEpoch`, four delay constants) |
+| Phase 7 final | **21,046** | +3 B from explicit local defaults (Slither #39-42). Init 32,457 B. GuardPolicy 9,963 B. Factory runtime 1,838 B, init 34,408 B (14,744 B under 49,152) |
+
+Where Phase 7 overshot (removal experiments on the as-built tree, before 7.Q5): the transient map
+together with the post-check debit loop came to about 2,100 B, against an estimate of
+1,100-1,500. Token rules (classification call, SPENDER check, revocation) came to about 990 B,
+against 250. `lowerCaps` came to about 380 B, against 250.
+
+Recalibration: the observed overshoot ratio is 3,625 / 2,325 (estimate midpoint) = **1.559**. The
+ratio is 1.343 against the top of the estimate and 1.859 against the bottom.
+
+| Projection, end of Phase 8 | Phase 8 delta | From 21,400 (before lever 2) | From 21,046 (now) |
+|---|---|---|---|
+| Old estimate (lever 1 already assumed for upgrade-class recognition) | +1,450-2,150 | 22,850-23,550 | 22,496-23,196 |
+| Recalibrated (×1.559) | +2,261-3,352 | 23,661-24,752 | **23,307-24,398** |
+
+**Lever 1 for Phase 8** (the upgrade-class table lookup and payload decoding, for calls to
+registered proxies only, never plain transfers): the old estimate already counts recognition at
+~250 B (down from ~400) for this lever. The rest that can move is decoding the implementation
+address from the upgrade calldata, for the execute-time `extcodehash` check (part of the ~350 B
+execute-time checks). Phase 7 measured how much moving code can save: moving classification into
+the policy saved 166 B, and moving the arithmetic *cost* 96 B. So the extra saving is estimated at
+0-250 B raw, or 0-390 B recalibrated.
+
+**After levers 1 and 2: 22,917-24,398 B.** The top end is over 23,500 B, and even at the full lever
+1 saving it is 24,008 B, over the 24,000 B hard gate. Under the budget rule Phase 8 stops here (B.Q1
+in `v1-spec.md`).
+
+Also measured, as a check: optimizer runs 50 gives 20,970 B and runs 1 gives 20,964 B, a saving of
+at most 82 B. It isn't a usable lever.

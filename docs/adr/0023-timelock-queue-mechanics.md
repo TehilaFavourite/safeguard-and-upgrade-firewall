@@ -95,6 +95,8 @@ advance the epoch of anything other than that recipient.
 | `EXACT_CALL` | `target, operation, data` | every other exact-call item |
 | `ALLOW_ENTRY` | `target, selector` | allowlist entries (ADR 0025) |
 | `VALUE_RECIPIENT` | `target` | value recipients (ADR 0025) |
+| `SPENDER` | `token, spender` | approval spenders (ADR 0004 amendment, Phase 7) |
+| `CAP` | `token` | outflow caps; advanced by `lowerCaps` (ADR 0012 amendment, Phase 7) |
 
 - `family` is a `KeyFamily` enum, separate from `ItemKind`. `MODULE` is a key family but not an
   item kind, so one enum for both would need a value that later kinds could reach.
@@ -104,3 +106,15 @@ advance the epoch of anything other than that recipient.
 - The exact-call **call hash** `keccak256(abi.encode(target, operation, data))` is unchanged
   (G.Q1). It indexes the one-pending-per-call map and appears in `CallNotQueued` and
   `CallAlreadyPending`. It is a lookup, not an epoch key.
+
+## Amendment (owner, 2026-12-22; Phase 7, 7.Q3): multi-key reductions under D3
+
+D3 keeps config calls top-level only, so incident response needs one call for many keys:
+- **`lowerCaps(address[] tokens, uint256[] caps)`** lowers several caps at once (ADR 0012
+  amendment).
+- **`remove(kind, payload)` takes an array payload**, so one call removes several entries:
+  `abi.encode((address target, bytes4 selector)[])` for ALLOW_ENTRY, `abi.encode(address[])` for
+  VALUE_RECIPIENT, and `abi.encode((address token, address spender)[])` for SPENDER. Every item is
+  deleted and has its epoch advanced, in order.
+- In both, an array must hold 1 to 32 items. An empty or oversized array reverts
+  `ArrayLengthInvalid(length)`. The bound keeps one call's gas predictable.

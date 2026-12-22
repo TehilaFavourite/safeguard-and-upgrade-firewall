@@ -102,6 +102,11 @@ above that) (ADR 0005).
    passes, and any non-zero approval to Permit2 is rejected. `setApprovalForAll(op, true)` is a
    hard reject. Exact-match revocations pass and
    are not counted. The running total accumulates across a batch (ADR 0004).
+   - Order per call (ADR 0004 Phase 7 amendment): exact revocation (passes) → approval rule
+     (`approve`/`increaseAllowance`: SPENDER item, except `approve(_, 1)`) → otherwise the
+     allowlist. `transfer`/`transferFrom` need an entry and are counted; `value > 0` counts
+     against the ETH bucket (`address(0)`).
+   - Counted calls need their canonical length and clean address words (`OutflowNotCanonical`).
 
 ## Post-check
 - Invariants unchanged unless a matured item authorized the change: singleton, guard, module guard,
@@ -147,6 +152,8 @@ above that) (ADR 0005).
   after the proxy's current upgrade delay (ADR 0011).
 - **Cap changes:** settle the bucket at the old rate first. Raising keeps the level and is
   timelocked (48h). Lowering clamps the level and is immediate through the signed path (ADR 0012).
+  Raises are `CAP` items. Lowering is `lowerCaps(tokens[], caps[])`, 1 to 32 tokens, each new cap
+  ≤ current, advancing each token's `CAP` epoch (ADR 0012 amendment).
 - **Opposite pending changes:** a power-reducing change to a key (a token's cap, a proxy's
   withdrawal period, a module) cancels every pending power-adding change to that same key (ADR 0011,
   0012). `disableModule(m)` supersedes a pending `enableModule(m)` (I5.17, ADR 0024 5.7).
@@ -198,15 +205,37 @@ Resolved 2026-12-22 (Phase 6, ADR 0025 amendment, ADR 0018, ADR 0023 D6): 6.Q5, 
 and `VALUE_RECIPIENT` is appended; 6.Q7, family-tagged keys for every family; A1-A14 approved,
 including a removal of a missing entry that doesn't revert and still emits `KeyEpochAdvanced`.
 
-**Open (Phase 7, 2026-12-22): 7.Q1-7.Q4, waiting on the owner.**
-- 7.Q1: which selectors are outflows and how each is counted (`transfer`, `transferFrom` and its
-  `from`, `decreaseAllowance`).
-- 7.Q2: how spenders are allowlisted, and whether approval selectors are handled by their own rule
-  instead of an ALLOW_ENTRY.
-- 7.Q3: the shape of the immediate multi-token lowering (ADR 0023 D3), and whether `remove` gets a
-  multi-key form.
-- 7.Q4: where revocations sit in the pipeline (before or after the allowlist lookup).
-No Phase 7 code is written until these are answered.
+Resolved 2026-12-22 (Phase 7; ADR 0004, 0005, 0012, 0018, 0023 and 0025 amendments):
+- 7.Q1 A: count `transfer`, every `transferFrom` whatever `from` is, `approve` (new amount) and
+  `increaseAllowance` (increment). Over-counting only costs liveness. A counted selector on an
+  uncapped target is rejected. Transfers need an ALLOW_ENTRY and the cap.
+- 7.Q2 A: a SPENDER kind keyed by `(token, spender)`. ALLOW_ENTRY for approval selectors is
+  rejected at queue time.
+- 7.Q3 A: `lowerCaps(address[], uint256[])` (closed list of 7) and array payloads for `remove`,
+  each 1 to 32 items.
+- 7.Q4 A: exact revocations are checked before the allowlist lookup, per call. `approve(_, 1)`
+  skips the SPENDER check, counts 1, and is rejected for PERMIT2.
+- O1-O18 approved.
+
+Resolved 2026-12-22 (7.Q5 A, ADR 0026, ADR 0012): bucket arithmetic stays in the guard
+(`BucketMath`, internal), and token classification stays in GuardPolicy. P.Q1, GP2 and GP3 hold
+unchanged: a plain signed or module transfer, ETH included, never calls the policy. "Bucket
+arithmetic" was removed from lever 1 (inlined it is 96 B smaller). Also resolved with it:
+- **`AmountTooLarge(token, amount)`:** any single counted amount above `type(uint192).max` reverts
+  before summing. With at most 32 batch entries the totals can't overflow, so a large batch fails
+  with a named error, never a Panic (ADR 0005).
+- **Lever 2 applied (budget rule):** the views `MULTISEND_CALL_ONLY`, `PERMIT2`, `POLICY`,
+  `expectedSingleton`, `guardian`, `keyEpoch`, `ESCAPE_DELAY`, `CONFIG_DELAY`, `GUARDIAN_DELAY`
+  and `EXPIRY_WINDOW` are removed. `SAFE()` (I4.20 reads it from replacement guards), `getItem`
+  and `supportsInterface` stay. The test harness re-exposes the removed getters under the same
+  names, so no assertion changed. Saving: 357 B.
+- **Counted calls need exact canonical calldata** (O15, README): a wallet that appends bytes to
+  calldata must not do so for `transfer`, `transferFrom`, `approve`, `increaseAllowance` or
+  `setApprovalForAll`.
+
+**Open (Phase 8 budget, 2026-12-22): B.Q1, waiting on the owner.** The recalibrated
+end-of-Phase-8 projection is over 23,500 B even with levers 1 and 2. The numbers are in ADR 0026,
+"Budget check: Phase 7 boundary". Phase 8 doesn't start until this is answered.
 
 Resolved 2026-12-22 (S.Q2, ADR 0026): consolidated generic design (variant C). Config payloads are
 decoded by GuardPolicy into `(bytes32 key, bytes32[5] words)`. The 22,000 B continue threshold is

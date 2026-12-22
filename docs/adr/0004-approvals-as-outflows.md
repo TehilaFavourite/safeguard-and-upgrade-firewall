@@ -111,3 +111,60 @@ where it has control.
    - a restrictive fallback handler;
    - accept the risk and document it;
    - bounded Permit2 allowances.
+
+## Amendment (owner, 2026-12-22, Phase 7): what counts, spenders, revocations
+
+**7.Q1 (A): counted selectors.** These are outflows, recorded per target (the token) in the
+pre-check and debited in the post-check on success (ADR 0005, ADR 0012):
+
+| Selector | Counts |
+|---|---|
+| `transfer(to, amount)` `0xa9059cbb` | `amount` |
+| `transferFrom(from, to, amount)` `0x23b872dd` | `amount`, whatever `from` is |
+| `approve(spender, amount)` `0x095ea7b3` | the new `amount`, in full (resolved question 3) |
+| `increaseAllowance(spender, increment)` `0x39509351` | `increment` |
+
+- **Every `transferFrom` counts, whatever `from` is.** This replaces the phase default (count only
+  `from == SAFE`). Owner's reasoning: over-counting can only block a transaction, which costs
+  liveness, never safety. Telling the two cases apart would add a code path whose only effect is to
+  let more through.
+- `decreaseAllowance` is an ordinary call: it needs an ALLOW_ENTRY and is not counted.
+- **A counted selector on an uncapped target is rejected** (cap 0, P2), even with amount 0. That
+  covers ERC-721 `transferFrom` (same selector, the token id read as an amount) and any contract
+  whose function happens to share a counted selector.
+- **`transfer` and `transferFrom` need an ALLOW_ENTRY** (typically with a recipient constraint)
+  **and** count against the cap. The entry decides who may receive; the cap bounds how much.
+
+**7.Q2 (A): spenders.** A new item kind **`SPENDER`**, keyed by `(token, spender)`.
+- Payload `abi.encode(address token, address spender)`, canonical. 48h add, immediate `remove`.
+- PERMIT2, SAFE, the guard and `address(0)` are rejected as spenders at queue time.
+- `approve` and `increaseAllowance` are decided by the approval rule below, never by an
+  ALLOW_ENTRY. **An ALLOW_ENTRY for `approve`, `increaseAllowance` or `setApprovalForAll` is
+  rejected at queue time** (O16), so no config exists that the guard would ignore.
+
+**7.Q4 (A): revocations and the approval rule.** Step 10, per call (top level, every batch entry,
+the module path), **before** the allowlist lookup:
+1. **Exact revocation.** `Call`, `value == 0`, calldata exactly 68 bytes with a clean address word,
+   and either `approve(_, 0)` or `setApprovalForAll(_, false)`. Any target and any spender, Permit2
+   included. It passes with no entry and is not counted (resolved question 2, P1).
+2. **`approve(spender, 1)`** skips the SPENDER check and counts 1 unit against the cap (resolved
+   question 7). It is rejected if the spender is PERMIT2 (O17).
+3. **Every other approval** (`approve`, `increaseAllowance`) needs a SPENDER item for
+   `(token, spender)` and counts in full. PERMIT2 as spender is rejected for any non-zero amount
+   (V7), and an amount of `type(uint256).max` is rejected as unlimited.
+4. **`setApprovalForAll(_, true)`** is a hard reject (resolved question 1).
+
+Implementation rules, so the guard reads arguments the way the token does:
+- Every recognised selector needs its exact canonical length: 68 bytes, or 100 for
+  `transferFrom`. Address words must be clean, and the `setApprovalForAll` bool word must be 0 or 1.
+  Anything else reverts `OutflowNotCanonical`. This fails closed for wallets that append bytes to
+  calldata.
+- An approval selector with `value != 0` is not a revocation. It reverts `ValueNotAllowed`
+  (O5, `test_Revocation_WithValueGoesThroughPipeline`).
+- The decoding runs in GuardPolicy (ADR 0026, lever 1). The guard checks the selector against
+  the five recognised ones before making the STATICCALL, so ordinary calls don't pay for it.
+
+**Accepted consequence.** Because a revocation passes to any target, a non-token contract with
+a function whose selector is `0x095ea7b3` or `0xa22cb465` can receive a value-0 call from the Safe
+with arguments `(address, 0)` and no allowlist entry. That call moves no value. The owner accepted
+this in exchange for revocations that work under any config (P1).

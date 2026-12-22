@@ -59,3 +59,39 @@ only when `success == true`.
   cancels every pending power-adding change to that same key. Otherwise an incident-time lowering
   would be undone when an already-queued raise matures. Cancelling only reduces power (P1).
   Immediate lowering is signed-path only, so it can't be used for griefing.
+
+## Amendment (owner, 2026-12-22, Phase 7): lowering, settlement and storage
+
+- **Immediate lowering is `lowerCaps(address[] tokens, uint256[] caps)`** (7.Q3 A). It is signed
+  path only and on the closed list (ADR 0018). It takes 1 to 32 entries with equal lengths. Empty
+  or oversized arrays revert `ArrayLengthInvalid`, unequal lengths revert `ArrayLengthMismatch`.
+  - Each new cap must be ≤ the current cap, so 0 → 0 is allowed. Otherwise it reverts
+    `CapNotLower`.
+  - For each token, the bucket settles at the old rate, the level is clamped to the new cap, the
+    new cap is stored, and the token's `CAP` key epoch advances. That supersedes every pending CAP
+    item for the token (D6).
+- **Raising, and any queued change, is a `CAP` item.** Payload `abi.encode(address token, uint256
+  cap)`, 48h. `token == address(0)` means ETH. Executing it uses the same settle → clamp → store
+  steps, so a queued lowering also clamps. A raise keeps the settled level (no instant top-up), and
+  a token's first cap starts with an empty bucket. Caps above `type(uint192).max` revert
+  `CapTooLarge` at queue time. CAP is not removable; lowering to 0 is the reduction.
+- **Settlement is exact over time.** The refill is `cap * elapsed / 24h`, rounded down. The
+  seconds the rounding didn't credit are carried forward (`updatedAt` moves back by
+  `remainder / cap`), so frequent debits can't starve a small-cap bucket. On a cap change the
+  carried time is discarded, so the new rate never applies to time before the change. A full
+  bucket resets `updatedAt` to now.
+- **Uncapped tokens.** A debit against cap 0 reverts `TokenNotCapped(token)`, even for amount 0
+  (ADR 0004 amendment, 7.Q1).
+- **Storage (owner-approved minor choice):** per token, `level` (uint192) and `updatedAt` (uint64)
+  share one slot, and `cap` (uint192) has its own.
+- **No early rejection in the pre-check** (owner-approved minor choice). The post-check is the only
+  enforcement point.
+- **Events:** `OutflowDebited(token, amount, levelAfter)` for each debited token, for the bot's
+  near-exhaustion alert, and `CapSet(token, cap, level)` whenever a cap is stored.
+- The arithmetic (settle, clamp, debit) is the internal library `BucketMath`, compiled into the
+  guard (7.Q5 A, owner 2026-12-22). It was first built in GuardPolicy under lever 1. That broke
+  ADR 0026 P.Q1 (GP2, GP3), because ETH counts (O2), so every plain ETH transfer would have called
+  the policy in the post-check. Inlined, it is also 96 B smaller. Token classification stays in
+  GuardPolicy, behind a selector pre-filter, so plain transfers never reach it.
+- **`success == false` debits nothing** (O18), on both paths. The per-token totals are cleared in
+  every post-hook that isn't a fast path, whatever `success` is.

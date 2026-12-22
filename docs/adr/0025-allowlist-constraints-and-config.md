@@ -95,3 +95,25 @@ At queue time, as both entry targets and value recipients, these are rejected: `
 - **A14 (owner):** entries authorise only `Call`. A call matching an entry but using
   `operation = DelegateCall` is rejected. DelegateCall stays limited to the pinned
   `MULTISEND_CALL_ONLY` (ADR 0003) and, from Phase 8, the migration class.
+
+## Amendment (owner, 2026-12-22, Phase 7): more kinds, array removals, reserved selectors
+
+- **Kinds appended:** `SPENDER` (index 5) and `CAP` (index 6), both with the 48h config delay
+  (ADR 0004 and ADR 0012 Phase 7 amendments). `SPENDER` is removable. `CAP` is not: `lowerCaps`
+  is its reduction.
+- **`remove` payloads are arrays** (7.Q3, ADR 0023 D3 amendment). They replace the single-item
+  payloads of 6.Q5 and hold 1 to 32 items:
+  - ALLOW_ENTRY `abi.encode((address target, bytes4 selector)[])`;
+  - VALUE_RECIPIENT `abi.encode(address[])`;
+  - SPENDER `abi.encode((address token, address spender)[])`.
+  Each is canonical: offset `0x20`, exact length, clean words. The rest of 6.Q5 is unchanged: no
+  revert for a missing item, and every item's epoch advances.
+- **Reserved selectors (O16).** An ALLOW_ENTRY whose selector is `approve`, `increaseAllowance`
+  or `setApprovalForAll` reverts `SelectorReserved(selector)` at queue time. Those calls are
+  decided by the approval rule (ADR 0004 amendment). `transfer` and `transferFrom` entries are
+  still required: the entry and the cap both apply.
+- **Forbidden addresses for the new kinds:** a SPENDER's token and spender both use the §3 list
+  (`address(0)`, SAFE, the guard, MULTISEND_CALL_ONLY, PERMIT2). The owner named PERMIT2, SAFE,
+  the guard and `address(0)` for spenders; MULTISEND_CALL_ONLY is included because the list is
+  shared (minor choice, fails closed). A CAP token has no forbidden list, and `address(0)` there
+  means ETH.

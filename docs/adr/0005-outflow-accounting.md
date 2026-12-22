@@ -106,3 +106,26 @@ the pre-check.
 4. **Time-based policies make blocked transactions come back to life.** A transaction blocked
    only by the rolling cap becomes valid again when the window rolls over, with no state change.
    See `docs/runbook.md`.
+
+## Implementation note (Phase 7, 2026-12-22)
+
+The per-token transient map is `src/libraries/OutflowMap.sol`.
+- **Slots:**
+  - `BASE = uint256(keccak256("safe-firewall.outflow-map")) - 1` holds the count;
+  - `BASE + 1 + i` holds token `i`, with `i < 8`;
+  - `keccak256(abi.encode(token, BASE))` holds the token's running total;
+  - that slot `+ 1` holds the token's "seen" flag.
+- The typed `transient` variables sit at small slot numbers, so neither set can reach the other.
+  The test suite checks this both ways (O11).
+- **The assembly is two one-line helpers, `tload` and `tstore`.** Everything else in the library
+  is Solidity.
+- **`AmountTooLarge(token, amount)`** (owner, 2026-12-22): `add` rejects any single counted amount
+  above `type(uint192).max` before summing. No cap can be larger (caps are stored in 192 bits), so
+  this only names the failure. A total takes at most one amount per batch entry (32), so it stays
+  below 2^197 and the sum never overflows. A huge `transfer` or two max-size transfers in one batch
+  revert with this named error, never with a checked-arithmetic Panic
+  (`test_Batch_TwoMaxSizeTransfersGiveNamedError`, `testFuzz_Outflow_AmountAbove192BitsRejected`).
+- A ninth distinct token reverts `TooManyTokens(8)`. ETH, keyed as `address(0)`, counts as a token.
+- `clear()` zeroes every slot it wrote. Every post-hook that isn't a fast path calls it, whatever
+  `success` is, because transient storage survives into a later Safe execution in the same
+  Ethereum transaction.

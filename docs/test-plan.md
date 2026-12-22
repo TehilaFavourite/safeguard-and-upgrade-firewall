@@ -347,22 +347,81 @@ Construction, ProtectedState, GuardPolicy and Reentrancy. `test_Skeleton_AllowsO
 
 ## Phase 7: outflows
 
+Invariants approved 2026-12-22, O1-O18 (ADR 0004, 0005, 0012, 0018, 0023 D3 and 0025 Phase 7
+amendments). Tests are in `test/unit/Outflow.t.sol` (both variants) unless another file is named.
+`OutflowMap.t.sol` tests the transient map library, and `BucketMath.t.sol` tests the bucket
+arithmetic, both directly through small library harnesses. Each `OutflowMap` scenario runs in one
+harness call, because forge doesn't keep transient storage across test-level calls. After 7.Q5 A
+the arithmetic is the internal `BucketMath` library, not GuardPolicy functions.
+
 | ID | Requirement | Source | Tests |
 |---|---|---|---|
-| O1 | Unconfigured token has cap 0 | P2; ADR 0012 | `test_Outflow_UnconfiguredTokenTransferReverts` |
-| O2 | ETH `value` counts | spec pipeline 7 | `test_Outflow_EthValueDebited`, `test_Outflow_EthOverCapReverts` |
-| O3 | Approvals count in full; unlimited rejected; spender allowlisted | ADR 0004 | `test_Approval_CountsFullAmount`, `test_IncreaseAllowance_CountsIncrement`, `test_Approval_MaxUintReverts`, `test_Approval_UnlistedSpenderReverts` |
-| O4 | Permit2 never allowlisted | ADR 0004 | `test_Approval_Permit2SpenderReverts`, `test_Config_AllowlistingPermit2Reverts` |
-| O5 | Exact revocations always pass and are not counted | ADR 0004 | `test_Revocation_ApproveZeroPassesUnderHostileConfig`, `test_Revocation_NotDebited`, `test_Revocation_WithValueGoesThroughPipeline` |
-| O6 | `setApprovalForAll(true)` hard reject; `(false)` passes | ADR 0004, 0009 | `test_SetApprovalForAll_TrueReverts`, `test_SetApprovalForAll_FalsePasses` |
-| O7 | Token bucket mechanics | ADR 0012 | `test_Bucket_RefillsLinearly`, `test_Bucket_NeverExceedsCapacity`, `test_Bucket_DebitOnlyOnSuccess` (with `safeTxGas > 0` and a failing inner call) |
-| O8 | Bounds: ≤ cap per transaction, ≤ 2× cap per 24h | spec Post-check; ADR 0012 | `testFuzz_Bucket_PerTxNeverExceedsCap`, `testFuzz_Bucket_Any24hWindowAtMost2xCap` |
-| O9 | Cap changes | ADR 0012 | `test_Bucket_SettlesAtOldRateBeforeCapChange`, `test_Bucket_RaiseKeepsLevel`, `test_Bucket_RaiseIsTimelocked`, `test_Bucket_LowerClampsLevel`, `test_Bucket_LowerIsImmediate` |
-| O10 | Batch accumulation | ADR 0003 item 6 | `test_Batch_OutflowAccumulatesAcrossInnerCalls` |
-| O11 | Transient map: ≤ 8 tokens; the only assembly; no collisions | ADR 0005 | `test_TransientMap_EightTokensAccepted`, `test_TransientMap_NinthTokenRevertsTooManyTokens`, `test_TransientMap_EthCountsAsToken`, `test_TransientMap_NoCollisionWithTypedTransientVars`, `testFuzz_TransientMap_AddAndReadBack`, `test_TransientMap_ClearedAfterPostCheck` |
+| O1 | An unconfigured token has cap 0: a counted selector on it is rejected, even for amount 0 (ERC-721 and selector collisions included) | P2; ADR 0012; ADR 0004 amendment | `test_Outflow_UnconfiguredTokenTransferReverts`, `test_Outflow_UncappedZeroAmountTransferReverts`, `test_Outflow_Erc721TransferFromOnUncappedReverts` |
+| O2 | ETH `value` counts against the `address(0)` bucket | spec pipeline 7 | `test_Outflow_EthValueDebited`, `test_Outflow_EthOverCapReverts`, `test_Outflow_EthWithoutCapReverts` |
+| O3 | Counted selectors: `transfer`, every `transferFrom`, `approve` in full, `increaseAllowance` by increment; unlimited rejected; spender must be a SPENDER item; transfers need an entry and the cap; canonical calldata; `decreaseAllowance` is ordinary | ADR 0004 and its amendment (7.Q1, 7.Q2) | `test_Outflow_TransferNeedsEntryAndCap`, `test_TransferFrom_AnyFromCounted`, `test_Approval_CountsFullAmount`, `test_IncreaseAllowance_CountsIncrement`, `test_Approval_MaxUintReverts`, `test_IncreaseAllowance_MaxUintReverts`, `test_Approval_UnlistedSpenderReverts`, `test_Approval_ListedSpenderPasses`, `test_Approval_RemovedSpenderReverts`, `test_DecreaseAllowance_IsOrdinaryCall`, `test_Outflow_NonCanonicalTransferReverts`, `test_Approval_WithValueReverts` |
+| O4 | Permit2 never a spender | ADR 0004 | `test_Approval_Permit2SpenderReverts`, `test_Config_AllowlistingPermit2Reverts`, `test_Config_ForbiddenSpendersRejected` |
+| O5 | Exact revocations pass under any config and are not counted; anything else goes through the pipeline | ADR 0004 item 2; 7.Q4 | `test_Revocation_ApproveZeroPassesUnderHostileConfig`, `test_Revocation_NotDebited`, `test_Revocation_WithValueGoesThroughPipeline`, `test_Revocation_NonCanonicalIsNotRevocation` |
+| O6 | `setApprovalForAll(true)` hard reject; `(false)` passes; a dirty bool is rejected | ADR 0004, 0009 | `test_SetApprovalForAll_TrueReverts`, `test_SetApprovalForAll_FalsePasses`, `test_SetApprovalForAll_DirtyBoolReverts` |
+| O7 | Token bucket mechanics | ADR 0012 | `test_Bucket_RefillsLinearly`, `test_Bucket_NeverExceedsCapacity`, `test_Bucket_DebitOnlyOnSuccess` (with `safeTxGas > 0` and a failing inner call), `test_Bucket_DebitEmitsEvent` |
+| O8 | Bounds: ≤ cap per transaction, ≤ 2× cap per 24h; small caps still refill | spec Post-check; ADR 0012 amendment | `BucketMath.t.sol`: `testFuzz_Bucket_PerTxNeverExceedsCap`, `testFuzz_Bucket_Any24hWindowAtMost2xCap`, `testFuzz_Bucket_SmallCapStillRefills`, `test_Bucket_DebitOnUncappedReverts`, `test_Bucket_DebitAboveLevelReverts`, `test_Bucket_FullAfterADay` |
+| O9 | Cap changes: settle at the old rate, raise keeps the level and is timelocked, lowering clamps, the first cap starts empty, carried time is discarded on a change | ADR 0012 and its amendment | `test_Bucket_SettlesAtOldRateBeforeCapChange`, `test_Bucket_RaiseKeepsLevel`, `test_Bucket_RaiseIsTimelocked`, `test_Bucket_LowerClampsLevel`, `test_Bucket_LowerIsImmediate`, `test_Bucket_FirstCapStartsEmpty`, `test_Config_CapTooLargeRejected`, `test_Config_CapNotRemovable`; `BucketMath.t.sol`: `test_Bucket_CapChangeDiscardsCarriedTime` |
+| O10 | Batch accumulation | ADR 0003 item 6 | `test_Batch_OutflowAccumulatesAcrossInnerCalls`, `test_Batch_AccumulatedOverCapReverts` |
+| O11 | Transient map: ≤ 8 tokens; the only assembly is `tload`/`tstore`; no collisions; cleared | ADR 0005 and its note | `OutflowMap.t.sol`: `test_TransientMap_EightTokensAccepted`, `test_TransientMap_NinthTokenRevertsTooManyTokens`, `test_TransientMap_EthCountsAsToken`, `test_TransientMap_NoCollisionWithTypedTransientVars`, `test_TransientMap_DoesNotWriteLowSlots`, `testFuzz_TransientMap_AddAndReadBack`; `Outflow.t.sol`: `test_TransientMap_ClearedAfterPostCheck`, `test_TransientMap_ClearedAfterModulePostCheck`, `test_Outflow_NinthTokenInBatchReverts`; the totals never overflow: `test_Batch_TwoMaxSizeTransfersGiveNamedError` (`AmountTooLarge`, never a Panic), `test_Batch_TwoUint192MaxTransfersSumWithoutOverflow`, `testFuzz_Outflow_AmountAbove192BitsRejected` |
 | O12 | Non-standard tokens | build plan Phase 7 | `test_WeirdToken_NoReturnValueTransferCounted`, `test_WeirdToken_FeeOnTransferCountsRequestedAmount`, `test_WeirdToken_RevertOnZeroApproveRevokedWithOne` |
-| O12b | `approve(_, 0)` and `approve(_, 1)` skip the spender allowlist; 1 counts | ADR 0004 item 7 | `test_Approval_OneToUnlistedSpenderPassesAndCountsOne`, `test_Approval_TwoToUnlistedSpenderReverts`, `test_Approval_OneOnZeroDecimalTokenCountsAgainstCap`, `test_Approval_OneToPermit2Reverts`, `testFuzz_Approval_AnyNonZeroToPermit2Reverts`, `test_Revocation_ApproveZeroToPermit2Passes` |
+| O12b | `approve(_, 0)` and `approve(_, 1)` skip the SPENDER check; 1 counts | ADR 0004 item 7 | `test_Approval_OneToUnlistedSpenderPassesAndCountsOne`, `test_Approval_TwoToUnlistedSpenderReverts`, `test_Approval_OneOnZeroDecimalTokenCountsAgainstCap`, `test_Approval_OneToPermit2Reverts`, `testFuzz_Approval_AnyNonZeroToPermit2Reverts`, `test_Revocation_ApproveZeroToPermit2Passes` |
 | O13 | A transaction blocked by the cap becomes valid after refill (runbook) | ADR 0012; runbook | `test_Bucket_BlockedTxBecomesValidAfterRefill` (characterization) |
+| O14 | `lowerCaps`: signed path only, never raises, settles then clamps, advances each token's epoch (supersedes pending CAP items), 1-32 items; `remove` takes 1-32 items | ADR 0012, 0023 D3 and 0025 amendments | `test_LowerCaps_NotCallableDirectly`, `test_LowerCaps_ModulePathRejected`, `test_LowerCaps_RaiseRejected`, `test_LowerCaps_ZeroToZeroAllowed`, `test_LowerCaps_SettlesThenClamps`, `test_LowerCaps_SupersedesPendingRaise`, `test_LowerCaps_ManyTokensOneCall`, `test_LowerCaps_ArrayLengthRules`; `Allowlist.t.sol`: `test_Remove_ArrayPayloadRemovesAll`, `test_Remove_ArrayLengthRules`, `testFuzz_RemovalPayload_*`; `GuardCall.t.sol`: closed list of seven, `test_GuardCall_LowerCapsPassesStep7`; `Keys.t.sol`: `test_Keys_SpenderAndCap`. Payloads: `testFuzz_SpenderPayload_NonCanonicalRejected`, `testFuzz_CapPayload_NonCanonicalRejected`, `test_CapPayload_Words` |
+| O15 | Approvals, revocations and counting are the same on the module path and in batches | I5.11; ADR 0003 | `test_Outflow_ModulePathCounted`, `test_Approval_ModulePathSpenderRequired`, `test_Revocation_InBatchAndModulePath`, `test_Approval_BatchEntrySpenderRequired` |
+| O16 | An ALLOW_ENTRY for an approval selector is rejected at queue time | ADR 0025 Phase 7 amendment | `test_Config_ApprovalSelectorEntryRejected` |
+| O17 | `approve(spender, 1)` skips the SPENDER check, counts 1 against the cap, and is rejected for PERMIT2 | ADR 0004 item 7; 7.Q4 | the O12b tests, plus `test_Approval_OneOnUncappedTokenReverts` |
+| O18 | `success == false` debits nothing, on both paths | ADR 0005; ADR 0012 amendment | O7 `test_Bucket_DebitOnlyOnSuccess`, plus `test_Bucket_ModuleFailureDebitsNothing` |
+
+### Phase 7 red check and mutation check (2026-12-22, forge 1.8.5)
+
+**Red check** (on stubs that compile but implement nothing new): 98 failures, all in new or changed
+suites. Four new tests passed on the stubs:
+- `test_Config_CapNotRemovable` and `test_LowerCaps_ModulePathRejected` are correctly green: the
+  Phase 6 code already rejects these.
+- `test_TransientMap_DoesNotWriteLowSlots` and `testFuzz_Bucket_Any24hWindowAtMost2xCap` passed
+  vacuously on the stubs. Both were mutation-checked below (M7.1, M7.2) and both catch their mutant.
+
+**Mutation check.** Each mutant was applied alone to `src/`, the unit variant was run, and the
+change was reverted. All 17 are caught.
+
+| # | Mutant | Caught by |
+|---|---|---|
+| M7.1 | `OutflowMap.BASE = 0` | `test_TransientMap_DoesNotWriteLowSlots`, `test_TransientMap_NoCollisionWithTypedTransientVars`, and 55 more |
+| M7.2 | refill doesn't advance the clock (`updatedAt + used` → `updatedAt`) | `testFuzz_Bucket_Any24hWindowAtMost2xCap` |
+| M7.3 | refill rate doubled | `test_Bucket_RefillsLinearly`, `test_Bucket_FullAfterADay`, and 5 more |
+| M7.4 | `AmountTooLarge` check removed (gives a Panic) | `test_Batch_TwoMaxSizeTransfersGiveNamedError`, `testFuzz_Outflow_AmountAbove192BitsRejected` |
+| M7.5 | revocation falls through to the allowlist | 5 `test_Revocation_*` / `test_SetApprovalForAll_FalsePasses` |
+| M7.6 | SPENDER check removed | 5 `test_Approval_*SpenderRequired/Reverts` |
+| M7.7 | cap-0 check removed | 6 tests (O1, `test_Bucket_DebitOnUncappedReverts`, ...) |
+| M7.8 | signed-path `OutflowMap.clear()` removed | `test_TransientMap_ClearedAfterPostCheck` |
+| M7.9 | module-path `OutflowMap.clear()` removed | `test_TransientMap_ClearedAfterModulePostCheck`. **Survived until this test was added**: the first run had no module-path twin of M7.8's test |
+| M7.10 | `lowerCaps` may raise | `test_LowerCaps_RaiseRejected` |
+| M7.11 | cap change keeps carried time | `test_Bucket_CapChangeDiscardsCarriedTime` |
+| M7.12 | `lowerCaps` doesn't advance the CAP epoch | `test_LowerCaps_SupersedesPendingRaise`, and 2 more |
+| M7.13 | Permit2 approvals allowed | `test_Approval_Permit2SpenderReverts`, `test_Approval_OneToPermit2Reverts`, `testFuzz_Approval_AnyNonZeroToPermit2Reverts` |
+| M7.14 | ETH `value` not counted | `test_Outflow_EthValueDebited`, and 3 more |
+| M7.15 | signed path debits on failure | `test_Bucket_DebitOnlyOnSuccess`, `test_TransientMap_ClearedAfterPostCheck` |
+| M7.16 | module path debits on failure | `test_Bucket_ModuleFailureDebitsNothing` |
+| M7.17 | `approve(_, 1)` treated as an ordinary approval | 4 O12b/O17 tests |
+
+**Assertions whose meaning changed in Phase 7** (G.Q5 rule: none weakened):
+- `testFuzz_Allowlist_DenyByDefault` now assumes the fuzzed selector isn't one of the five token
+  selectors. Those are no longer "ordinary calls": they are classified first (O3) and tested under
+  O1-O6.
+- Removal payloads moved from one item to arrays (`remove(kind, abi.encode(items[]))`, 7.Q3):
+  `_removeEntry`, VALUE_RECIPIENT removal and the `testFuzz_RemovalPayload_*` tests encode arrays,
+  and `removalKey` became `removalKeys`. `test_Remove_KindNotRemovable` now also covers CAP.
+- ETH value now counts (O2). Suites that send ETH (RefundBan, DelegatecallPolicy, ProtectedState,
+  GuardPolicy, ExpectedSingleton, BatchPolicy, Reentrancy, Allowlist) cap ETH in setup with
+  `_capEth()`. Their assertions are unchanged.
+- Lever 2: the removed getters are re-exposed by `SafeFirewallGuardHarness` under the same names.
+  The delay constants are read through `exposedDelays()`. `GuardCall.t.sol` still lists the
+  `POLICY` and `guardian` selectors as rejected at step 7, now taken from the harness, because a
+  selector the guard lacks must still be rejected.
 
 ## Phase 8: proxy upgrades and singleton migration
 
