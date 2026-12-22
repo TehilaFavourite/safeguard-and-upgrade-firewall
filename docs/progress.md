@@ -3,7 +3,7 @@
 Resume from this file. Sources of truth: `docs/engineering-principles.md`, `docs/build-plan.md`,
 `docs/v1-spec.md`, `docs/test-plan.md`, `docs/threat-model.md`, `docs/adr/`.
 
-Last updated: 2026-12-22 (Phase 6 allowlist done, all gates green; Phase 7 waiting on 7.Q1-7.Q4 and approval of O1-O16).
+Last updated: 2026-12-22 (Phase 7 done, uncommitted; stopped before Phase 8 on the budget rule, B.Q1).
 
 ## Phase status
 
@@ -18,9 +18,10 @@ Last updated: 2026-12-22 (Phase 6 allowlist done, all gates green; Phase 7 waiti
 | Factory size change | Done (`20d37cf`) |
 | GuardPolicy split (ADR 0026) | Done (`1001824`) |
 | Consolidation + exact-call generalisation (ADR 0026) | Done |
-| 6. Allowlist | Done, not yet committed. Guard 17,800 B; end-of-Phase-8 projection 21,200-22,650 B with lever 1 (ADR 0026 "Budget check: Phase 6 boundary") |
-| 7. Outflows | Design questions 7.Q1-7.Q4 and invariants O1-O16 waiting on the owner |
-| 8-13 | Not started |
+| 6. Allowlist | Done (pushed) |
+| 7. Outflows | Done, uncommitted (7.Q5 A, lever 2 applied). Guard 21,046 B |
+| 8. Proxy upgrades | Blocked on B.Q1: the projection is over 23,500 B after levers 1 and 2 |
+| 9-13 | Not started |
 
 ## Toolchain
 
@@ -32,35 +33,34 @@ Last updated: 2026-12-22 (Phase 6 allowlist done, all gates green; Phase 7 waiti
 - Byte attribution of a contract (per source node via the source map): run solc 0.8.28 on the
   forge build-info input with `evm.deployedBytecode.generatedSources` selected (method in ADR 0026).
 
-## Last green gates (forge 1.8.5, Phase 6 uncommitted, 2026-12-22)
+## Last green gates (forge 1.8.5, Phase 7 uncommitted, 2026-12-22)
 
 | Gate | Result |
 |---|---|
-| Unit variant | 419/419, 0 skipped |
-| Fork variant | 378/378, 0 skipped |
-| Coverage | 100% lines, statements, branches and functions. `ConfigWords.sol` is constant-only and listed by name in the gate script, which fails if it ever gains a function; files with `N/A (0/0)` branches pass the branch threshold |
+| Unit variant | 516/516, 0 skipped |
+| Fork variant | 462/462, 0 skipped |
+| Coverage | 100% lines, statements, branches and functions on every `src/` file (`OutflowMap.sol` 100%) |
 | fmt, build | ok |
-| Sizes | guard runtime **17,800 B** (max 24,000), init 26,915 B; GuardPolicy 7,660 B; factory runtime 1,838 B, init 28,866 B |
-| Opcode gate | guard: 0 CALL/DELEGATECALL/CALLCODE, 13 STATICCALL; GuardPolicy: no calls, storage, transient storage, CREATE or SELFDESTRUCT |
+| Sizes | guard runtime **21,046 B** (max 24,000), init 32,457 B; GuardPolicy 9,963 B; factory runtime 1,838 B, init 34,408 B (14,744 B headroom) |
+| Opcode gate | guard: 0 CALL/DELEGATECALL/CALLCODE, 14 STATICCALL; GuardPolicy: no calls, storage, transient storage, CREATE or SELFDESTRUCT |
 | Seam gate | ok |
-| Gas snapshot | regenerated (+0.5% overall: allowlist lookups and allowlisting fixtures in `setUp`) |
-| Slither | 26 findings, all triaged (two `timestamp` entries pruned: Slither now reports the `_isLive` comparison at `_isLive` only) |
+| Gas snapshot | regenerated (+0.76% overall, mostly fixtures: `_capEth()` in setup, array removals) |
+| Slither | 23 findings, all triaged. **The gate now fails on Slither IR errors**: Slither had silently skipped `_checkAllowed` since Phase 6 (`docs/slither-triage.md` #31) |
 | Halmos ERC-165 | PASS, `paths: 2, bounds: []` |
-| Stripped bytecode hashes | re-baselined in ADR 0022 (Phase 6 allowlist and family-tagged keys) |
-| Mutation check | M1-M9 and R2a-d all caught (`docs/test-plan.md`, Phase 6) |
+| Stripped bytecode hashes | re-baselined in ADR 0022 (Phase 7 outflows) |
+| Mutation check | M7.1-M7.17 all caught. M7.9 needed a new test (`docs/test-plan.md`, Phase 7) |
 
 ## Open items
 
-- 7.Q1-7.Q4 (Phase 7 design) and approval of the Phase 7 invariants O1-O16. See the Phase 7
-  question message of 2026-12-22. The answers will be recorded in ADR 0004, ADR 0012, ADR 0018 and
-  `v1-spec.md`.
+- **B.Q1** (`docs/v1-spec.md`): the recalibrated end-of-Phase-8 projection is 22,917-24,398 B after
+  levers 1 and 2 (ADR 0026, "Budget check: Phase 7 boundary"). Over 23,500 B, so stop per the
+  budget rule.
 
 ## Next step
 
-1. The owner runs the Phase 6 commits.
-2. Once 7.Q1-7.Q4 are answered and O1-O16 approved: record them, write the Phase 7 tests, run the
-   red check, then implement. Lever 1 is binding: bucket arithmetic and ERC-20 amount and spender
-   decoding go in GuardPolicy (ADR 0026).
+1. The owner runs the Phase 7 commit commands.
+2. The owner answers B.Q1.
+3. Phase 8: design questions and invariants for approval, then tests, red check, implement.
 
 ## Working mode (owner, 2026-12-22)
 
