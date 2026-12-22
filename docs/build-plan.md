@@ -1,6 +1,8 @@
 # Build Plan (v1)
 
-Each phase follows the workflow in `docs/engineering-principles.md`. The design is in
+Each phase follows the workflow in `docs/engineering-principles.md`, including its per-phase gates.
+One of them is the metadata-stripped bytecode-hash check (`script/bytecode-hashes.sh`, ADR 0022): a
+phase that changes `src/` logic re-baselines the ADR 0022 table and says why. The design is in
 `docs/v1-spec.md`, `docs/threat-model.md` and `docs/adr/`.
 
 ## Target layout

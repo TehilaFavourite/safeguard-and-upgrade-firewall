@@ -84,6 +84,11 @@ backlog. No open-ended design rounds.
      update;
    - `script/check-slither.sh`, with findings triaged in `docs/slither-triage.md` and
      `script/slither-accepted.txt`;
+   - `script/bytecode-hashes.sh`, compared with the baseline in ADR 0022. The hashes strip solc
+     metadata, so comment, NatSpec and licence changes don't move them. Re-baseline only when `src/`
+     logic changed on purpose, and record the new table and the reason in ADR 0022. A mismatch with
+     no intended logic change (for example after a toolchain change) is a compiler change and needs
+     the known-bugs check (ADR 0022);
    - green CI on both jobs after the maintainer pushes.
 
    Report the results as they are, including failures.
