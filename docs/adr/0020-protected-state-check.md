@@ -125,3 +125,17 @@ singleton can return the original values and pass a naive comparison.
     consumes the gas forwarded to that call.
 
   Each case has a paired control test: the same transaction writing the current value succeeds.
+
+## Amendment (owner, 2026-12-22, Phase 6, 6.Q2): `_checkCall` takes a `CallView`
+
+- `_checkCall(to, value, CallView memory data, operation, path)`, with
+  `struct CallView { bytes buf; uint256 offset; uint256 length; }`. A top-level call passes its own
+  calldata with offset 0 and its full length. A batch entry passes the batch buffer with the entry's
+  data offset and length, so nothing is copied.
+- Every policy read goes through **one helper** that checks bounds against `view.length` (and
+  `offset + length <= buf.length`, without overflow) and then delegates to `MemoryReader`. Policy
+  code never reads `buf` directly. The helper's bounds are fuzzed the same way as `MemoryReader`'s.
+- Rejected: copying the entry into a new `bytes`. That needs either a byte-by-byte copy (the ~9x cost
+  behind the MemoryReader exception, ADR 0005) or an `mstore` loop, which is outside the exception.
+- `script/check-seam-overrides.sh` and the test guards (`test/harness/SeamGuards.sol`) follow the
+  new signature. This replaces the Phase 5 `_entryPrefix` copy of the first 4 bytes.

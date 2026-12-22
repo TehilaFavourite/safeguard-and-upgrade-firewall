@@ -45,3 +45,9 @@ contract" would also allowlist an arbitrary function. Candidates:
 - calldata of 4 bytes or more whose selector is `0x00000000` is rejected outright, so `bytes4(0)`
   only ever means empty calldata;
 - or the entry gets an explicit `emptyCalldata` flag.
+
+## Amendment (owner, 2026-12-22)
+
+ADR 0025 adds parameter constraints (at most 4 raw head-word equalities), makes `removeEntry` and
+`removeValueRecipient` the only immediate changes (each advancing its key's epoch), and forbids
+`SAFE`, `GUARD`, `address(0)`, `MULTISEND_CALL_ONLY` and `PERMIT2` as targets and value recipients.
