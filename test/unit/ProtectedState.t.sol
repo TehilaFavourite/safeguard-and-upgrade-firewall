@@ -63,6 +63,7 @@ abstract contract ProtectedStateTest is ProtectedStateBase {
     /// @dev Regression: an execution that changes no protected field passes.
     function test_PostCheck_NoProtectedChangePasses() public {
         address recipient = _eoa("recipient");
+        _allowRecipient(recipient); // Phase 6 (I1.11 flip)
         assertTrue(_execSigned(recipient, 1 wei, "", Enum.Operation.Call));
     }
 
@@ -499,8 +500,17 @@ abstract contract CompareRunsOnFailureTest is ProtectedStateBase {
 
     /// @dev safeTxGas != 0, so the failing inner call returns success == false (Safe.sol:184) and the
     ///      post-check runs (Safe.sol:203-204).
+    address internal reverter;
+
+    /// @dev Phase 6 (I1.11 flip): the reverter is allowlisted while the spy is unarmed, then armed.
+    function setUp() public virtual override {
+        super.setUp();
+        reverter = address(new Reverter());
+        _allowRecipient(reverter);
+        CompareSpyGuard(address(guard)).arm();
+    }
+
     function test_PostCheck_RunsWhenSignedInnerCallFails() public {
-        address reverter = address(new Reverter());
         SafeTx memory t = _safeTx(reverter, 0, "", Enum.Operation.Call);
         t.safeTxGas = NON_ZERO_SAFE_TX_GAS;
         _execTxExpectRevert(t, abi.encodeWithSelector(CompareSpyGuard.CompareRan.selector));
@@ -509,7 +519,6 @@ abstract contract CompareRunsOnFailureTest is ProtectedStateBase {
     /// @dev The module path returns success == false for a failing inner call, then runs the post-hook
     ///      (ModuleManager.sol:161-162).
     function test_PostCheck_RunsWhenModuleInnerCallFails() public {
-        address reverter = address(new Reverter());
         vm.expectRevert(abi.encodeWithSelector(CompareSpyGuard.CompareRan.selector));
         module.exec(safe, reverter, 0, "", Enum.Operation.Call);
     }
@@ -532,6 +541,7 @@ abstract contract ModuleLimitAtMaxTest is ProtectedStateBase {
 
     function test_ModuleLimit_AtMaxPasses() public {
         assertEq(_modules().length, MAX_MODULES);
+        _allowRecipient(_eoa("recipient")); // Phase 6 (I1.11 flip)
         assertTrue(_execSigned(_eoa("recipient"), 1 wei, "", Enum.Operation.Call));
     }
 }
@@ -622,6 +632,10 @@ contract ProtectedStatePostOnlyForkTest is ProtectedStatePostOnlyTest, FeatureFo
 }
 
 contract CompareRunsOnFailureUnitTest is CompareRunsOnFailureTest, LocalSafe {
+    function setUp() public override(CompareRunsOnFailureTest, FirewallTestBase) {
+        CompareRunsOnFailureTest.setUp();
+    }
+
     function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
         internal
         override(CompareRunsOnFailureTest, FirewallTestBase)
@@ -633,6 +647,10 @@ contract CompareRunsOnFailureUnitTest is CompareRunsOnFailureTest, LocalSafe {
 
 /// forge-config: default.fuzz.runs = 64
 contract CompareRunsOnFailureForkTest is CompareRunsOnFailureTest, FeatureForkSafe {
+    function setUp() public override(CompareRunsOnFailureTest, FirewallTestBase) {
+        CompareRunsOnFailureTest.setUp();
+    }
+
     function _newGuard(ISafeFirewallGuard.FirewallConfig memory config)
         internal
         override(CompareRunsOnFailureTest, FirewallTestBase)

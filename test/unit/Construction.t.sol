@@ -19,6 +19,7 @@ abstract contract ConstructionTest is FirewallTestBase {
     function setUp() public virtual override {
         super.setUp();
         factory = new GuardFactory();
+        _allowEntry(address(factory), GuardFactory.deploy.selector, false); // Phase 6 (I1.11 flip)
     }
 
     // ---------------------------------------------------------------- I1.4 constructor
@@ -124,7 +125,7 @@ abstract contract ConstructionTest is FirewallTestBase {
     function test_Factory_DeployFromSafeTransaction() public {
         ISafeFirewallGuard.FirewallConfig memory cfg = _config();
         address expected = factory.predict(cfg, _initCode());
-        // The installed Phase 1 guard allows ordinary calls (I1.11).
+        // `factory.deploy` is allowlisted in setUp (Phase 6).
         assertTrue(
             _execSigned(
                 address(factory), 0, abi.encodeCall(GuardFactory.deploy, (cfg, _initCode())), Enum.Operation.Call

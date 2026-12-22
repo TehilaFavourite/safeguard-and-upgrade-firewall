@@ -17,6 +17,7 @@ abstract contract DelegatecallPolicyTest is FirewallTestBase {
     function setUp() public virtual override {
         super.setUp();
         recipient = _eoa("recipient");
+        _allowRecipient(recipient); // Phase 6: ordinary calls need an entry (I1.11 flip)
     }
 
     /// @dev One packed MultiSend entry: operation (1 byte), to (20), value (32), data length (32),

@@ -221,29 +221,34 @@ abstract contract SelfCallTest is SelfCallTestBase {
         );
     }
 
-    // ================================================================ I5.3 queueSelfCall
+    // ================================================================ I5.3 queue(EXACT_CALL) for self-calls
 
     function test_QueueSelfCall_QueuesWithEvent() public {
         bytes memory d = _enableModuleData(newModule);
         vm.recordLogs();
         assertTrue(
-            _execSigned(address(guard), 0, abi.encodeCall(ISafeFirewallGuard.queueSelfCall, (d)), Enum.Operation.Call)
+            _execSigned(
+                address(guard),
+                0,
+                abi.encodeCall(ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(d))),
+                Enum.Operation.Call
+            )
         );
         Vm.Log[] memory logs = vm.getRecordedLogs();
         bytes32 id = _queuedId(logs);
-        assertEq(_queuedPayload(logs), d, "event payload is the calldata");
+        assertEq(_queuedPayload(logs), _selfCallPayload(d), "event payload is the exact call");
         ISafeFirewallGuard.Item memory item = guard.getItem(id);
-        assertEq(uint8(item.kind), uint8(ISafeFirewallGuard.ItemKind.SELF_CALL));
+        assertEq(uint8(item.kind), uint8(ISafeFirewallGuard.ItemKind.EXACT_CALL));
         assertEq(uint8(item.status), uint8(ISafeFirewallGuard.ItemStatus.QUEUED));
-        assertEq(item.payloadHash, keccak256(d));
-        assertEq(guard.pendingSelfCall(keccak256(d)), id);
+        assertEq(item.payloadHash, _selfCallHash(d));
+        assertEq(guard.exposedPendingCall(_selfCallHash(d)), id);
     }
 
     function test_QueueSelfCall_OnePendingPerCalldata() public {
         bytes memory d = _enableModuleData(newModule);
         bytes32 id = _queueSelfCall(d);
         _queueSelfCallExpectRevert(
-            d, abi.encodeWithSelector(ISafeFirewallGuard.SelfCallAlreadyPending.selector, keccak256(d), id)
+            d, abi.encodeWithSelector(ISafeFirewallGuard.CallAlreadyPending.selector, _selfCallHash(d), id)
         );
     }
 
@@ -253,7 +258,7 @@ abstract contract SelfCallTest is SelfCallTestBase {
         assertTrue(_execSigned(address(guard), 0, abi.encodeCall(ISafeFirewallGuard.cancel, (id)), Enum.Operation.Call));
         bytes32 again = _queueSelfCall(d);
         assertTrue(again != id, "re-queue must get a new id");
-        assertEq(guard.pendingSelfCall(keccak256(d)), again);
+        assertEq(guard.exposedPendingCall(_selfCallHash(d)), again);
     }
 
     /// @dev An expired item is no longer live (ADR 0023), so the same calldata can be queued again
@@ -264,19 +269,19 @@ abstract contract SelfCallTest is SelfCallTestBase {
         uint64 expiresAt = guard.getItem(id).expiresAt;
         vm.warp(expiresAt - 1);
         _queueSelfCallExpectRevert(
-            d, abi.encodeWithSelector(ISafeFirewallGuard.SelfCallAlreadyPending.selector, keccak256(d), id)
+            d, abi.encodeWithSelector(ISafeFirewallGuard.CallAlreadyPending.selector, _selfCallHash(d), id)
         );
         vm.warp(expiresAt);
         bytes32 again = _queueSelfCall(d);
         assertTrue(again != id, "re-queue must get a new id");
-        assertEq(guard.pendingSelfCall(keccak256(d)), again);
+        assertEq(guard.exposedPendingCall(_selfCallHash(d)), again);
     }
 
     function testFuzz_QueueSelfCall_DirectCallFromNonSafeReverts(address caller) public {
         vm.assume(caller != address(safe));
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotSafe.selector, caller));
         vm.prank(caller);
-        guard.queueSelfCall(_enableModuleData(newModule));
+        guard.queue(ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(_enableModuleData(newModule)));
     }
 
     function test_QueueSelfCall_SafeOutsideSignedExecutionReverts() public {
@@ -284,20 +289,21 @@ abstract contract SelfCallTest is SelfCallTestBase {
             abi.encodeWithSelector(ISafeFirewallGuard.NotSignedPath.selector, ISafeFirewallGuard.ExecutionPath.NONE)
         );
         vm.prank(address(safe));
-        guard.queueSelfCall(_enableModuleData(newModule));
+        guard.queue(ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(_enableModuleData(newModule)));
     }
 
     /// @dev Config calls are top-level only (ADR 0023 D3): an inner call to the guard is rejected.
     function test_QueueSelfCall_InsideBatchRejected() public {
-        bytes memory q = abi.encodeCall(ISafeFirewallGuard.queueSelfCall, (_enableModuleData(newModule)));
+        bytes memory q = abi.encodeCall(
+            ISafeFirewallGuard.queue,
+            (ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(_enableModuleData(newModule)))
+        );
         _execSignedExpectRevert(
             infra.multiSendCallOnly,
             0,
             BatchEncoding.wrap(BatchEncoding.call(address(guard), 0, q)),
             Enum.Operation.DelegateCall,
-            abi.encodeWithSelector(
-                ISafeFirewallGuard.GuardCallRejected.selector, ISafeFirewallGuard.queueSelfCall.selector
-            )
+            abi.encodeWithSelector(ISafeFirewallGuard.GuardCallRejected.selector, ISafeFirewallGuard.queue.selector)
         );
     }
 
@@ -306,7 +312,7 @@ abstract contract SelfCallTest is SelfCallTestBase {
     function test_Delays_SelfCallsUseEscapeClass72h() public {
         bytes32 id = _queueSelfCall(_changeThresholdData(1));
         ISafeFirewallGuard.Item memory item = guard.getItem(id);
-        assertEq(uint8(item.kind), uint8(ISafeFirewallGuard.ItemKind.SELF_CALL));
+        assertEq(uint8(item.kind), uint8(ISafeFirewallGuard.ItemKind.EXACT_CALL));
         // forge-lint: disable-next-line(unsafe-typecast)
         assertEq(item.eta, uint64(block.timestamp + ESCAPE_DELAY)); // timestamps fit in uint64
     }
@@ -316,7 +322,7 @@ abstract contract SelfCallTest is SelfCallTestBase {
         bytes32 id = _queueSelfCall(d);
         assertTrue(_execSigned(address(guard), 0, abi.encodeCall(ISafeFirewallGuard.cancel, (id)), Enum.Operation.Call));
         assertEq(uint8(_status(id)), uint8(ISafeFirewallGuard.ItemStatus.CANCELLED));
-        assertEq(guard.pendingSelfCall(keccak256(d)), bytes32(0));
+        assertEq(guard.exposedPendingCall(_selfCallHash(d)), bytes32(0));
         _mature();
         _execSelfExpectRevert(d, _notQueued(d));
     }
@@ -325,7 +331,7 @@ abstract contract SelfCallTest is SelfCallTestBase {
         bytes memory d = _changeThresholdData(1);
         bytes32 id = _queueSelfCall(d);
         vm.prank(guardianAddr);
-        guard.guardianCancel(id);
+        guard.cancel(id);
         assertEq(uint8(_status(id)), uint8(ISafeFirewallGuard.ItemStatus.CANCELLED));
         _mature();
         _execSelfExpectRevert(d, _notQueued(d));
@@ -636,7 +642,7 @@ abstract contract SelfCallTest is SelfCallTestBase {
     /// @dev Same pre-check pipeline on both paths: each representative call has the same pass/fail
     ///      outcome. Delegatecalls are left out: modules may never delegatecall (Phase 2), a documented
     ///      difference. The revert reasons may differ (a module gets SelfCallNotAllowed where the signers
-    ///      get SelfCallNotQueued); only the outcome is compared.
+    ///      get CallNotQueued); only the outcome is compared.
     function test_ModulePath_SamePolicyOutcomeAsSigned() public {
         address recipient = _eoa("recipient");
         Case[6] memory cases = [
@@ -672,11 +678,12 @@ abstract contract SelfCallTest is SelfCallTestBase {
     }
 
     function test_ModulePath_CannotQueueSelfCall() public {
-        bytes memory q = abi.encodeCall(ISafeFirewallGuard.queueSelfCall, (_enableModuleData(newModule)));
+        bytes memory q = abi.encodeCall(
+            ISafeFirewallGuard.queue,
+            (ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(_enableModuleData(newModule)))
+        );
         vm.expectRevert(
-            abi.encodeWithSelector(
-                ISafeFirewallGuard.GuardCallRejected.selector, ISafeFirewallGuard.queueSelfCall.selector
-            )
+            abi.encodeWithSelector(ISafeFirewallGuard.GuardCallRejected.selector, ISafeFirewallGuard.queue.selector)
         );
         module.exec(safe, address(guard), 0, q, Enum.Operation.Call);
     }
@@ -725,7 +732,7 @@ abstract contract SelfCallTest is SelfCallTestBase {
         bytes memory d = _changeThresholdData(OWNER_COUNT);
         bytes32 id = _queueSelfCall(d);
         vm.prank(guardianAddr);
-        guard.guardianCancel(id);
+        guard.cancel(id);
         _mature();
         _execSelfExpectRevert(d, _notQueued(d));
         assertEq(safe.getThreshold(), THRESHOLD);

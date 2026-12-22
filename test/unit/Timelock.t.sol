@@ -22,14 +22,12 @@ abstract contract TimelockTest is TimelockTestBase {
     }
 
     function _executeGuardianChange(bytes32 id) internal returns (bool) {
-        return _execSigned(
-            address(guard), 0, abi.encodeCall(ISafeFirewallGuard.executeGuardianChange, (id)), Enum.Operation.Call
-        );
+        return _execSigned(address(guard), 0, abi.encodeCall(ISafeFirewallGuard.execute, (id)), Enum.Operation.Call);
     }
 
     function _executeGuardianChangeExpectRevert(bytes32 id, bytes memory err) internal {
         _execSignedExpectRevert(
-            address(guard), 0, abi.encodeCall(ISafeFirewallGuard.executeGuardianChange, (id)), Enum.Operation.Call, err
+            address(guard), 0, abi.encodeCall(ISafeFirewallGuard.execute, (id)), Enum.Operation.Call, err
         );
     }
 
@@ -39,7 +37,7 @@ abstract contract TimelockTest is TimelockTestBase {
         vm.assume(caller != address(safe));
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotSafe.selector, caller));
         vm.prank(caller);
-        guard.queueGuardianChange(newGuardian);
+        guard.queue(ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(newGuardian));
     }
 
     /// @dev The Safe calling outside any guarded execution: the path is NONE.
@@ -48,16 +46,16 @@ abstract contract TimelockTest is TimelockTestBase {
             abi.encodeWithSelector(ISafeFirewallGuard.NotSignedPath.selector, ISafeFirewallGuard.ExecutionPath.NONE)
         );
         vm.prank(address(safe));
-        guard.queueGuardianChange(newGuardian);
+        guard.queue(ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(newGuardian));
     }
 
     /// @dev The module path is rejected at step 7 (ADR 0014: no config calls on the module path).
     function test_Queue_ModulePathRejected() public {
-        bytes memory data = abi.encodeCall(ISafeFirewallGuard.queueGuardianChange, (newGuardian));
+        bytes memory data = abi.encodeCall(
+            ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(newGuardian))
+        );
         vm.expectRevert(
-            abi.encodeWithSelector(
-                ISafeFirewallGuard.GuardCallRejected.selector, ISafeFirewallGuard.queueGuardianChange.selector
-            )
+            abi.encodeWithSelector(ISafeFirewallGuard.GuardCallRejected.selector, ISafeFirewallGuard.queue.selector)
         );
         module.exec(safe, address(guard), 0, data, Enum.Operation.Call);
     }
@@ -80,7 +78,9 @@ abstract contract TimelockTest is TimelockTestBase {
         _execSigned(
             address(guard),
             0,
-            abi.encodeCall(ISafeFirewallGuard.queueGuardianChange, (newGuardian)),
+            abi.encodeCall(
+                ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(newGuardian))
+            ),
             Enum.Operation.Call
         );
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -107,7 +107,7 @@ abstract contract TimelockTest is TimelockTestBase {
     }
 
     function test_Queue_ConfigItemUsesConfigDelay() public {
-        bytes32 id = guard.exposedQueue(ISafeFirewallGuard.ItemKind.CONFIG, keccak256("k"), hex"01");
+        bytes32 id = guard.exposedQueue(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, keccak256("k"), hex"01");
         // forge-lint: disable-next-line(unsafe-typecast)
         assertEq(guard.getItem(id).eta, uint64(block.timestamp + CONFIG_DELAY)); // timestamps fit in uint64
     }
@@ -253,8 +253,8 @@ abstract contract TimelockTest is TimelockTestBase {
     function test_KeyEpoch_AdvanceSupersedesPendingItemsForThatKeyOnly() public {
         bytes32 keyA = keccak256("cap:tokenA");
         bytes32 keyB = keccak256("cap:tokenB");
-        bytes32 a = guard.exposedQueue(ISafeFirewallGuard.ItemKind.CONFIG, keyA, hex"01");
-        bytes32 b = guard.exposedQueue(ISafeFirewallGuard.ItemKind.CONFIG, keyB, hex"02");
+        bytes32 a = guard.exposedQueue(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, keyA, hex"01");
+        bytes32 b = guard.exposedQueue(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, keyB, hex"02");
         vm.warp(block.timestamp + CONFIG_DELAY);
 
         vm.expectEmit(true, false, false, true, address(guard));
@@ -266,7 +266,7 @@ abstract contract TimelockTest is TimelockTestBase {
         guard.exposedRequireExecutable(a);
         guard.exposedRequireExecutable(b); // other key unaffected
 
-        bytes32 a2 = guard.exposedQueue(ISafeFirewallGuard.ItemKind.CONFIG, keyA, hex"03");
+        bytes32 a2 = guard.exposedQueue(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, keyA, hex"03");
         vm.warp(block.timestamp + CONFIG_DELAY);
         guard.exposedRequireExecutable(a2); // queued under the new epoch
     }

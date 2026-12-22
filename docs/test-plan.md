@@ -55,7 +55,7 @@ Every test runs in the unit and fork variants unless marked **(fork only)**. Tes
 | I2.3 | `baseGas` and `safeTxGas` unrestricted (regression) | ADR 0010 | `test_Refunds_BaseGasAndSafeTxGasAllowed` |
 | I2.4 | Exact cancellation passes, uses up the nonce, kills a blocked signed transaction; its marker doesn't leak | threat model R2; ADR 0020 D2 | `test_Cancellation_PassesAndConsumesNonce`, `test_Cancellation_KillsBlockedSignedTx`, `test_Cancellation_MarkerDoesNotLeakToNextExecution` |
 | I2.5 | R2 doesn't depend on policy | threat model R2 | `test_Cancellation_PassesWhenPolicyAlwaysReverts`, plus sanity check `test_HostileGuard_BlocksOrdinaryCall` |
-| I2.6 | Exact-shape tests for R2 | deferred to Phase 6 | (none until the allowlist can tell a near-cancellation from a pass) |
+| I2.6 | Exact-shape tests for R2: each near-cancellation (one field off) gets the ordinary decision | threat model R2; delivered in Phase 6 | `Allowlist.t.sol`: `test_Cancellation_NonZeroValueIsNotCancellation`, `testFuzz_Cancellation_NonEmptyDataIsNotCancellation`, `test_Cancellation_DelegateCallIsNotCancellation`, `test_Cancellation_OtherTargetIsNotCancellation` |
 | I2.7 | Signed `DelegateCall` only to `MULTISEND_CALL_ONLY` | ADR 0003 | `testFuzz_Delegatecall_SignedNonAllowlistedTargetReverts`, `test_Delegatecall_SignedToSafeItselfReverts` |
 | I2.8 | `MULTISEND_CALL_ONLY` passes the pre-check (interim, regression) | ADR 0003; build plan warning | `test_Delegatecall_SignedToMultiSendCallOnlyPasses`, `test_Delegatecall_InterimBatchInnerCallCaughtOnlyByPostCheck` |
 | I2.9 | Plain `MultiSend` rejected | ADR 0003 | `test_Delegatecall_SignedPlainMultiSendReverts` |
@@ -180,9 +180,9 @@ file is named.
 
 | ID | Requirement | Trace | Tests |
 |---|---|---|---|
-| I5.1 | Timelocked self-calls pass only with a matured item matching `keccak256(data)` | ADR 0024 5.1; S1 | Per function: `test_SelfCall_<Fn>_RevertsWithoutItem` for `EnableModule`, `SetFallbackHandler`, `ChangeThresholdRaise`, `ChangeThresholdLower`, `AddOwnerWithThreshold`, `RemoveOwner`, `SwapOwner`; `test_SelfCall_NotMaturedReverts`, `test_SelfCall_ExpiredReverts`, `test_SelfCall_OtherCalldataThanItemReverts` |
+| I5.1 | Timelocked self-calls pass only with a matured item matching the call hash `keccak256(abi.encode(SAFE, Call, data))` (ADR 0026 G.Q1) | ADR 0024 5.1; S1 | Per function: `test_SelfCall_<Fn>_RevertsWithoutItem` for `EnableModule`, `SetFallbackHandler`, `ChangeThresholdRaise`, `ChangeThresholdLower`, `AddOwnerWithThreshold`, `RemoveOwner`, `SwapOwner`; `test_SelfCall_NotMaturedReverts`, `test_SelfCall_ExpiredReverts`, `test_SelfCall_OtherCalldataThanItemReverts` |
 | I5.2 | Top-level signed `Call`, value 0; consumed only on success | 5.1; S1 | Per function: `test_SelfCall_<Fn>_SucceedsWithMaturedItem` (same seven); `test_SelfCall_ExecuteTwiceReverts`, `test_SelfCall_StalePrevFailsAndStaysQueued`, `test_SelfCall_StalePrevWithZeroSafeTxGasReverts`, `test_SelfCall_DelegatecallWithMaturedItemRejected`, `test_SelfCall_ValueWithMaturedItemRejected` |
-| I5.3 | `queueSelfCall` signed path only, permitted at step 7; one pending item per calldata | 5.1 | `test_QueueSelfCall_QueuesWithEvent`, `test_QueueSelfCall_OnePendingPerCalldata`, `test_QueueSelfCall_AgainAfterCancelGetsNewId`, `test_QueueSelfCall_AgainAfterExpiryGetsNewId`, `testFuzz_QueueSelfCall_DirectCallFromNonSafeReverts`, `test_QueueSelfCall_InsideBatchRejected`; `GuardCall.t.sol`: closed list now six selectors |
+| I5.3 | `queue(EXACT_CALL, abi.encode(SAFE, Call, data))` (was `queueSelfCall`) signed path only, permitted at step 7; one pending item per exact call | 5.1 | `test_QueueSelfCall_QueuesWithEvent`, `test_QueueSelfCall_OnePendingPerCalldata`, `test_QueueSelfCall_AgainAfterCancelGetsNewId`, `test_QueueSelfCall_AgainAfterExpiryGetsNewId`, `testFuzz_QueueSelfCall_DirectCallFromNonSafeReverts`, `test_QueueSelfCall_InsideBatchRejected`; `GuardCall.t.sol`: closed list now five selectors (ADR 0026 S.Q1) |
 | I5.4 | 72h class; signers and guardian cancel | 5.1; S2b | `test_Delays_SelfCallsUseEscapeClass72h`, `test_SelfCall_SignersCancel`, `test_SelfCall_GuardianCancels` |
 | I5.5 | Field mask | 5.2; S3 | `test_PostCheck_AuthorizedOwnerChangeAccepted`; `test_PostCheck_ChangeBeyondItemReverts_<Fn>` for `EnableModule`, `ChangeThreshold`, `AddOwnerWithThreshold`, `RemoveOwner`, `SwapOwner`, `SetFallbackHandler` (the foreign change is simulated with `vm.mockCalls`, because no real v1.5.0 setter changes a second field; `vm.expectCall` pins one read per hook); failure rule (ADR 0024 5.9): `test_PostCheck_FailedItemRequiresFullComparison` |
 | I5.6 | `disableModule` immediate, canonical, exact after-values on success, full comparison on failure | 5.2, 5.4, 5.9, 5.10; S2 | `test_SelfCall_DisableModuleImmediate`, `test_PostCheck_DisableModuleAcceptsExactRemoval`, `test_PostCheck_DisableHeadModuleAcceptsExactRemoval` (prev = sentinel), `test_PostCheck_DisableModulePlusOtherListChangeReverts` (`vm.mockCalls` and `vm.expectCall`, as I5.5), `test_PostCheck_FailedDisableModuleRequiresFullComparison`, `test_SelfCall_DisableModuleDirtyModuleRejected`, `test_SelfCall_DisableModuleDirtyPrevRejected`, `test_SelfCall_DisableModuleWrongLengthRejected` |
@@ -236,16 +236,114 @@ failed; fork 256 tests, 189 passed and 67 failed; 0 skipped. Every test outside 
 | GP4 | GuardPolicy is inert: no calls, storage, transient storage, CREATE or SELFDESTRUCT | ADR 0026 | `script/check-guard-opcodes.sh` |
 | GP5 | Behaviour is unchanged: every Phase 1-5 test passes unchanged against the split | ADR 0026 | full suite, both variants |
 
-## Phase 6: allowlist
+## Generic queue and exact-call items (ADR 0026 S.Q1, S.Q2, G.Q1-G.Q5)
+
+The tests are in `test/unit/GenericQueue.t.sol`, and they run in both variants.
 
 | ID | Requirement | Source | Tests |
 |---|---|---|---|
-| A1 | Deny by default | P2; spec pipeline 5 | `test_Allowlist_UnlistedTargetReverts`, `test_Allowlist_UnlistedSelectorReverts`, `testFuzz_Allowlist_DenyByDefault` |
-| A2 | Parameter constraints | spec pipeline 5; threat model §3.1 | `test_Allowlist_FixedRecipientEnforced`, `test_Allowlist_RecipientMismatchReverts` |
-| A3 | Adding is timelocked; removing is immediate | P1; ADR 0002 | `test_Allowlist_AddIsTimelocked`, `test_Allowlist_RemoveIsImmediate` |
-| A4 | Selector entries (target, selector, allowValue) for calldata of 4 bytes or more; `valueRecipient[target]` for empty calldata | ADR 0017 | `test_Allowlist_EthToValueRecipientPasses`, `test_Allowlist_EthToNonRecipientReverts`, `test_Allowlist_ValueWithoutAllowValueReverts`, `test_Allowlist_EmptyCalldataWithoutRecipientReverts`, `test_Outflow_ValueWithCalldataDebitsEthBucket` |
-| A5 | Calldata of 1–3 bytes rejected | ADR 0017 | `testFuzz_Allowlist_CalldataOneToThreeBytesReverts` |
-| A6 | Real `0x00000000` selector is an ordinary entry, and a value recipient doesn't allowlist it | ADR 0017 | `test_Allowlist_ZeroSelectorNeedsOwnEntry`, `test_Allowlist_ValueRecipientDoesNotAllowZeroSelector` |
+| GQ1 | `queue` accepts only kinds with a queue path. ESCAPE uses `queueEscape` (R1) | S.Q1 | `test_Queue_EscapeKindRejected`, `test_Queue_ConfigKindRejected` |
+| GQ2 | `execute` runs only GUARDIAN_CHANGE. ESCAPE and EXACT_CALL execute as their own transaction (D2) | S.Q1; ADR 0023 D2 | `test_Execute_EscapeKindRejected`, `test_Execute_ExactCallKindRejected`, `test_GuardianChange_WrongKindRejected` |
+| GQ3 | A GUARDIAN_CHANGE payload is exactly one clean address word | S.Q1 | `testFuzz_GuardianPayload_WrongLengthRejected`, `testFuzz_GuardianPayload_DirtyAddressWordRejected`, `test_GuardianPayload_StoredAsGiven` |
+| GQ4 | An EXACT_CALL payload is the one canonical `abi.encode(target, operation, data)`: clean target, `operation <= 1`, offset `0x60`, padded length exact, zero padding | S.Q1; G.Q1 | `test_ExactPayload_ShortRejectedThroughGuard`, `testFuzz_ExactPayload_ShorterThanHeadRejected`, `testFuzz_ExactPayload_DirtyTargetWordRejected`, `testFuzz_ExactPayload_OperationAboveOneRejected`, `testFuzz_ExactPayload_WrongDataOffsetRejected`, `testFuzz_ExactPayload_DataLengthPastEndRejected`, `test_ExactPayload_LengthMismatchRejected`, `test_ExactPayload_TrailingWordRejected`, `testFuzz_ExactPayload_PartialTrailingWordRejected`, `testFuzz_ExactPayload_DirtyPaddingRejected`, `testFuzz_ExactPayload_CanonicalAccepted` |
+| GQ5 | An accepted EXACT_CALL payload's hash is its call hash, so the queue-side key equals the hook-side `keccak256(abi.encode(SAFE, Call, data))` | G.Q1 | `testFuzz_ExactPayload_AcceptedHashIsCallHash` (one byte of a canonical payload flipped; any accepted mutant must still hash to its own call hash) |
+| GQ6 | Before Phase 8, only a Safe self-call (`Call`) has a delay class; DelegateCall is reserved for migration | G.Q1; ADR 0024 amendment | `testFuzz_ExactPayload_OtherTargetNotTimelocked`, `test_ExactPayload_DelegateCallNotTimelocked` |
+| GQ7 | The merged `cancel` checks the Safe first (signed path), so a guardian that is the Safe has only the Safe's powers; a guardian cancel clears the pending call | S.Q1 (minor choice approved in S.Q2) | `test_Cancel_SafeOutsideSignedPathReverts`, `test_Cancel_GuardianThatIsTheSafeHasOnlySafePowers`, `test_Cancel_GuardianClearsPendingCall` |
+
+**Red check (mutation, 2026-12-22, forge 1.8.5).** There is no old implementation to run the new
+tests against, so each new check was removed on a scratch copy and the GenericQueue suite was run.
+Every mutant was caught:
+- no padding loop (fails `DirtyPadding` and `AcceptedHashIsCallHash`);
+- no offset check (`WrongDataOffset`);
+- no `operation` check in the delay class (`DelegateCallNotTimelocked`);
+- guardian checked before the Safe (`GuardianThatIsTheSafeHasOnlySafePowers`);
+- `cancel` not clearing the pending call (`GuardianClearsPendingCall`);
+- a dirty guardian word accepted (`DirtyAddressWord`);
+- no padded-length check (`TrailingWord`);
+- no whole-word tail check (`PartialTrailingWord`). The first run missed this mutant, so that test
+  was added.
+
+**Phase 1-5 test migration.** The changes are mechanical: the new ABI, the call-hash convention,
+and the harness getters `exposedPendingEscape` and `exposedPendingCall` in place of the removed
+views. No assertion was weakened, and I5.1-I5.17 hold in both variants. These assertions changed
+meaning:
+1. `testFuzz_Guardian_NonGuardianCannotCancel` now also excludes the Safe from the fuzzed callers.
+   The merged `cancel` has two authorised callers. The Safe's case is pinned by
+   `test_Cancel_SafeOutsideSignedPathReverts` and the signed-cancel tests.
+2. `test_GuardianChange_WrongKindRejected` expects `KindNotExecutable(id, CONFIG)` in place of
+   `WrongItemKind(id, GUARDIAN_CHANGE, CONFIG)`. It is the same rejection: `execute` serves more
+   than one kind, so it reports only the actual kind.
+3. `test_QueueSelfCall_QueuesWithEvent` expects the `Queued` payload and `payloadHash` to be the
+   exact-call payload `abi.encode(SAFE, Call, data)` and its hash, no longer the raw calldata.
+4. Every `CallNotQueued` and `CallAlreadyPending` argument is the call hash in place of
+   `keccak256(data)`. The same item is identified under the new convention.
+5. `GuardCall.t.sol`: the closed list has five selectors (`queueEscape`, `cancelEscape`, `queue`,
+   `execute`, `cancel`). In the rejected list, `POLICY` replaces the removed `guardianCancel`. The
+   step-7 probe is `queue(EXACT_CALL, abi.encode(SAFE, Call, hex"01"))`, which expects
+   `CallNotTimelocked(SAFE, 0, 0x01000000)` in place of `SelfCallNotTimelocked(0x01000000)`.
+
+## Phase 6: allowlist
+
+Invariants approved 2026-12-22 (ADR 0025 with its Phase 6 amendment, ADR 0023 D6 amendment, ADR 0018).
+All suites run in both variants. Tests are in `test/unit/Allowlist.t.sol` unless another file is
+named. The I1.11 scaffolding (anything else passes until the allowlist exists) ends here: suites
+that make ordinary calls add value recipients and entries in `setUp`, through the real timelock.
+
+| ID | Requirement | Source | Tests |
+|---|---|---|---|
+| A1 | Deny by default, for top-level calls, every batch entry and both paths | P2; spec pipeline 5 | `test_Allowlist_UnlistedTargetReverts`, `test_Allowlist_UnlistedSelectorReverts`, `testFuzz_Allowlist_DenyByDefault`, `test_Allowlist_ListedCallPasses`, `test_Allowlist_BatchEntryDeniedByDefault`, `test_Allowlist_BatchEntryListedPasses` |
+| A2 | At most 4 constraints, compared as raw head words; calldata too short for the highest index is rejected; a dirty word fails | ADR 0025 §1 | `test_Allowlist_FixedRecipientEnforced`, `test_Allowlist_RecipientMismatchReverts`, `test_Allowlist_DirtyWordFailsConstraint`, `test_Allowlist_ShortCalldataForConstraintReverts`, `test_Allowlist_FourConstraintsAllChecked` |
+| A3 | Adding or replacing is a timelocked whole-entry replacement (`queue` → 48h → `execute`); the payload is canonical | ADR 0025 §2, amendment | `test_Allowlist_AddIsTimelocked`, `test_Allowlist_ReplacementIsWholeEntry`, `test_Allowlist_RecipientAddIsTimelocked`, `testFuzz_EntryPayload_*`, `testFuzz_RecipientPayload_*` |
+| A3b | `remove` is immediate, signed path only, never the module path or the guardian; it deletes the entry and advances the key's epoch (pending items for the key are superseded); removing a missing entry doesn't revert and still emits `KeyEpochAdvanced`; non-removable kinds revert `KindNotRemovable` | ADR 0025 §2, amendment (6.Q5) | `test_Allowlist_RemoveIsImmediate`, `test_Allowlist_RemoveRecipientIsImmediate`, `test_Allowlist_RemoveSupersedesPendingAdd`, `test_Allowlist_RemoveMissingEntryAdvancesEpochAndEmits`, `test_Remove_KindNotRemovable`, `test_Remove_ModulePathRejected`, `testFuzz_Remove_DirectCallFromNonSafeReverts`, `testFuzz_RemovalPayload_*` |
+| A3c | A replacement queued after a removal survives it | ADR 0025 §2 | `test_Allowlist_ReplacementQueuedAfterRemovalSurvives` |
+| A4 | `value > 0` needs `allowValue`; empty calldata needs the target to be a value recipient, whatever the value | ADR 0017 | `test_Allowlist_EthToValueRecipientPasses`, `test_Allowlist_EthToNonRecipientReverts`, `test_Allowlist_ValueWithoutAllowValueReverts`, `test_Allowlist_ValueWithAllowValuePasses`, `test_Allowlist_EmptyCalldataWithoutRecipientReverts`. ⏸ `test_Outflow_ValueWithCalldataDebitsEthBucket` waits for Phase 7 |
+| A5 | Calldata of 1-3 bytes rejected | ADR 0017 | `testFuzz_Allowlist_CalldataOneToThreeBytesReverts` |
+| A6 | The real `0x00000000` selector needs its own entry, and a value recipient doesn't allow it | ADR 0017 | `test_Allowlist_ZeroSelectorNeedsOwnEntry`, `test_Allowlist_ValueRecipientDoesNotAllowZeroSelector` |
+| A7 | `SAFE`, `GUARD`, `address(0)`, `MULTISEND_CALL_ONLY` and `PERMIT2` are rejected at queue time, as entry targets and as value recipients | ADR 0025 §3 | `test_Queue_ForbiddenEntryTargetsRejected`, `test_Queue_ForbiddenRecipientsRejected` |
+| A8 | Policy reads go through the bounds-checked `CallView`; a batch entry's constraint never reads past the entry | ADR 0020 amendment (6.Q2) | `CallViewReader.t.sol`: `testFuzz_CallView_InBoundsMatchesMemoryReader`, `testFuzz_CallView_ReadPastViewReverts`, `testFuzz_CallView_ViewPastBufferReverts`; `test_Allowlist_BatchEntryConstraintCannotReadNextEntry` |
+| A9 | The module path makes the same allowlist decisions | I5.11 | `test_Allowlist_ModulePathDeniedByDefault`, `test_Allowlist_ModulePathListedPasses`, `test_Allowlist_ModulePathConstraintEnforced` |
+| A10 | Keys are `keccak256(abi.encode(family, fields...))` for every family; families never collide | ADR 0023 D6 amendment (6.Q7) | `Keys.t.sol`: `test_Keys_EscapeAndGuardian`, `test_Keys_ExactCallAndModule`, `test_Keys_EntryAndRecipient`, `test_Keys_RecipientRemovalLeavesOtherFamilies` |
+| A11 | R1 and R2 unchanged: escape and cancellation need no entries and never reach step 5 | ADR 0014; GP2, GP3 | `test_Allowlist_EscapeAndCancellationNeedNoEntries`; GP2 and GP3 tests |
+| A12 | `to == GUARD` rule unchanged; the closed list adds `remove` | ADR 0018 amendment | `GuardCall.t.sol`: closed list of six; `test_GuardCall_RemovePassesStep7` |
+| A13 | No allowlist decision depends on the target's code, code size or code hash (EIP-7702) | ADR 0025 amendment; threat model | `test_Allowlist_Eip7702DelegationChangesNothing` (`vm.etch` of `0xef0100 ‖ delegate`) |
+| A14 | Entries authorise only `Call`; a DelegateCall to a listed target is rejected | ADR 0025 amendment; ADR 0003 | `test_Allowlist_DelegateCallToListedTargetRejected`, `test_Allowlist_ModuleDelegateCallToListedTargetRejected` |
+
+**Phase 6 red check (forge 1.8.5, 2026-12-22).** Against the stubs, the unit variant ran 416 tests:
+354 passed and 62 failed, all in the new or changed set (Allowlist 53, CallViewReader 3,
+GenericQueue 1, GuardCall 1, Keys 4). Two new tests passed on the stubs and are kept as regression
+guards for behaviour that already held: `test_Allowlist_EscapeAndCancellationNeedNoEntries` and
+`test_Remove_ModulePathRejected`. The I2.6 tests are regression guards in the same way. Each was
+red-checked by removing one clause of `_isCancellation`, and each removal was caught.
+
+**Mutation check** (scratch copy, one mutant at a time). Every mutant was caught:
+
+| Mutant | Caught by |
+|---|---|
+| M1: value check removed | A4 tests |
+| M2: constraint comparison removed | `test_Allowlist_RecipientMismatchReverts`, `_DirtyWordFailsConstraint`, `_FourConstraintsAllChecked`, `_ModulePathConstraintEnforced`, `_ReplacementIsWholeEntry` |
+| M3: batch entry view runs to the end of the buffer | A8 tests |
+| M4: module path skips the allowlist | A9 tests |
+| M5: `remove` doesn't advance the epoch | A3b tests |
+| M6: PERMIT2 not forbidden | A7 tests |
+| M7: value-recipient key untagged | A10 tests (`Keys.t.sol`) |
+| M8: CallView view-in-buffer check removed | A8 tests (`CallViewReader.t.sol`; caught on the revert data) |
+| M9: short calldata accepted for a constraint | A2 tests |
+| R2a-d: one `_isCancellation` clause removed | the matching I2.6 test |
+
+**I1.11 flip.** Suites that make ordinary calls now allowlist them in `setUp` through the real
+timelock: DelegatecallPolicy, RefundBan, ExpectedSingleton, BatchPolicy, PathAndPostHook,
+Construction, ProtectedState, GuardPolicy and Reentrancy. `test_Skeleton_AllowsOrdinaryCall`
+(GuardCall.t.sol) was deleted, as its own NatSpec said it would be.
+
+**Assertions whose meaning changed** (Phase 6 migration):
+- `test_Queue_ConfigKindRejected` became `test_Queue_AllowEntryPayloadMustBeCanonical`. CONFIG no
+  longer exists; ALLOW_ENTRY is queueable, so the test now checks that its payload must be canonical.
+- `test_GuardianChange_WrongKindRejected` executes an ESCAPE item. The config kind it used before
+  is now executable.
+- `testFuzz_ExactPayload_CanonicalAccepted` asserts the family-tagged key instead of `module == 0`.
+- `CompareSpyGuard` gained `arm()`. ProtectedState arms it after its allowlist fixtures, so that
+  setting up the fixtures doesn't trip the spy.
+- Reentrancy's reverter is created in `setUp`, so that it can be allowlisted there.
 
 ## Phase 7: outflows
 

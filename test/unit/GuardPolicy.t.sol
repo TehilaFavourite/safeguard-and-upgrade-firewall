@@ -6,6 +6,7 @@ import {Enum} from "safe-smart-account/contracts/libraries/Enum.sol";
 import {ISafeFirewallGuard} from "../../src/interfaces/ISafeFirewallGuard.sol";
 import {GuardPolicy} from "../../src/GuardPolicy.sol";
 import {SafeFirewallGuard} from "../../src/SafeFirewallGuard.sol";
+import {FirewallTestBase} from "../base/FirewallTestBase.sol";
 import {TimelockTestBase} from "../base/TimelockTestBase.sol";
 import {LocalSafe} from "../base/LocalSafe.t.sol";
 import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
@@ -18,6 +19,13 @@ import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol"
 abstract contract GuardPolicyTest is TimelockTestBase {
     /// @dev PUSH1 0 PUSH1 0 REVERT: reverts every call with empty data.
     bytes internal constant ALWAYS_REVERTS = hex"60006000fd";
+
+    /// @dev Phase 6 (I1.11 flip): the transfers below need their recipient allowlisted. That runs
+    ///      before any `expectCall` count starts.
+    function setUp() public virtual override {
+        super.setUp();
+        _allowRecipient(_eoa("recipient"));
+    }
 
     // ---------------------------------------------------------------- P.Q2 codehash pin
 
@@ -156,6 +164,14 @@ abstract contract GuardPolicyTest is TimelockTestBase {
     }
 }
 
-contract GuardPolicyUnitTest is GuardPolicyTest, LocalSafe {}
+contract GuardPolicyUnitTest is GuardPolicyTest, LocalSafe {
+    function setUp() public override(GuardPolicyTest, FirewallTestBase) {
+        GuardPolicyTest.setUp();
+    }
+}
 
-contract GuardPolicyForkTest is GuardPolicyTest, FeatureForkSafe {}
+contract GuardPolicyForkTest is GuardPolicyTest, FeatureForkSafe {
+    function setUp() public override(GuardPolicyTest, FirewallTestBase) {
+        GuardPolicyTest.setUp();
+    }
+}

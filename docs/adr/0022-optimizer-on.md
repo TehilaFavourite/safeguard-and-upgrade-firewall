@@ -181,6 +181,33 @@ guard's size. The structural answer is ADR 0026 (GuardPolicy split).
   | `SafeFirewallGuard` | `0x0bc9e26a462707abe82f6914164465a8004e3e2df934f822d0e99de672dbf469` | `0xdb3581f1e4a139406744ad54c8d19762c4ab15bd4efb8557a1b7e0d99b3681e3` | 2 / 1 |
   | `GuardFactory` | `0x753d3f065c85ec4a7d5f1b4053829db2a10a627b3153b3839359a023bd92f6b3` | `0x1eeb808e53932e42005594c84b13c24929c8c53ec0d818995d800c3372b77be5` | 3 / 1 |
   | `GuardPolicy` | `0x6af92968c20a5979e9dc0b762812a709f57305c71e09ae8fd5116f7d3afc13a5` | `0xa2103d5ccc16060393e162db8f6a16e81b1806b6cb1ac9c077e12f4fdd9104af` | 1 / 1 |
+  **Re-baseline (2026-12-22), generic queue and exact-call items.** Reason: `src/` logic changed
+  on purpose. `queue(kind, payload)`, `execute(id)` and the merged `cancel(id)` replace the
+  per-kind functions; self-call items became EXACT_CALL items keyed by
+  `keccak256(abi.encode(target, operation, data))`; the payload decoders live in GuardPolicy
+  (ADR 0026 S.Q1, S.Q2, G.Q1-G.Q5). Base commit `1001824`.
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs (init / runtime) |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0x946e03d1a8e38861056f0ce25ceb93318768f540b020a03908d70378429ef2c7` | `0x5b74f26d57c90f31776b55b820d6f5532d857b54b13c618df1ae242d5159c931` | 2 / 1 |
+  | `GuardFactory` | `0x9ba4591573462d14c88ccb6a0505ca262f4f51278bb562eea168b04019059521` | `0x1eeb808e53932e42005594c84b13c24929c8c53ec0d818995d800c3372b77be5` | 3 / 1 |
+  | `GuardPolicy` | `0x75a68b384b7c201fc1f0050b875b73035b290895838f9f04c29c5a4b6ab3a992` | `0xcf8968dc7f4435d41c1912c6d1dbd529d7d9057d41dadd42f5f66a8d2c8521bb` | 1 / 1 |
+
+  The factory runtime hash is unchanged: the factory's code doesn't change, only the guard init
+  code it hashes in its constructor.
+
+  **Re-baseline (2026-12-22), Phase 6 allowlist and family-tagged keys.** Reason: `src/` logic
+  changed on purpose. Phase 6 adds the call allowlist (ALLOW_ENTRY and VALUE_RECIPIENT items,
+  `remove`, `_checkAllowed`, the `CallView` reader) and tags every key by family
+  (`ItemKeys`, ADR 0023 D6 amendment; ADR 0025 Phase 6 amendment).
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs (init / runtime) |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0x65ae4e89ebab3983e3ddc2d2b4081b38299855bed578ee91026a69f01dce108f` | `0x3d4af0bf915e62910401c6df76fb00aa625c5a7714aea9ff6ee31f7985b37a6c` | 2 / 1 |
+  | `GuardFactory` | `0xb502ccc0bd0a65323947ddcf197030861e5ea1a2fc40237678c4d565bfc52b64` | `0x1eeb808e53932e42005594c84b13c24929c8c53ec0d818995d800c3372b77be5` | 3 / 1 |
+  | `GuardPolicy` | `0xe50bec3af481172cceda6f8b17701f7fc5ce8746cbf0289f644c8c317b3d55af` | `0x32c3fdf864d4757e0d0619cef1d027a6440112309ec4bf5851f10a54b93ee44e` | 1 / 1 |
+
+  The factory runtime hash is again unchanged, for the same reason.
 - **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
   reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
   with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165

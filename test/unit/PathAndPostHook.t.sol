@@ -20,6 +20,7 @@ abstract contract PathAndPostHookTest is FirewallTestBase {
     function setUp() public virtual override {
         super.setUp();
         probe = new PathProbe(guard);
+        _allowEntry(address(probe), PathProbe.record.selector, false); // Phase 6 (I1.11 flip)
     }
 
     // ---------------------------------------------------------------- I1.8 path tracking

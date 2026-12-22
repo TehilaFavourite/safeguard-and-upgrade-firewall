@@ -17,12 +17,20 @@ abstract contract ReentrancyTest is FirewallTestBase {
     Forwarder internal forwarder;
     SequenceExecutor internal sequencer;
     address internal recipient;
+    address internal reverter;
 
     function setUp() public virtual override {
         super.setUp();
         forwarder = new Forwarder();
         sequencer = new SequenceExecutor();
         recipient = _eoa("recipient");
+        reverter = address(new Reverter());
+        ConfigItem[] memory items = new ConfigItem[](4); // Phase 6 (I1.11 flip)
+        items[0] = _recipientItem(recipient);
+        items[1] = _recipientItem(reverter);
+        items[2] = _entryItem(address(forwarder), Forwarder.forward.selector, false);
+        items[3] = _entryItem(address(module), TestModule.exec.selector, false);
+        _apply(items);
     }
 
     // ---------------------------------------------------------------- I1.6 nested executions
@@ -111,7 +119,6 @@ abstract contract ReentrancyTest is FirewallTestBase {
     /// @dev With safeTxGas != 0 a failing inner call does not revert (Safe.sol:184). The post-hook
     ///      runs with success == false and must still clear the flag.
     function test_Reentrancy_FlagNotStuckAfterInnerCallFailure() public {
-        address reverter = address(new Reverter());
         uint256 n = safe.nonce();
         SequenceExecutor.Step[] memory steps = new SequenceExecutor.Step[](2);
         steps[0] = SequenceExecutor.Step(

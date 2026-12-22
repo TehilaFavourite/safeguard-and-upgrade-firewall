@@ -10,6 +10,9 @@ import {SafeSlots} from "./libraries/SafeSlots.sol";
 import {MultiSendDecoder} from "./libraries/MultiSendDecoder.sol";
 import {GuardPolicy} from "./GuardPolicy.sol";
 import {MemoryReader} from "./libraries/MemoryReader.sol";
+import {CallViewReader} from "./libraries/CallViewReader.sol";
+import {ItemKeys} from "./libraries/ItemKeys.sol";
+import {ConfigWords} from "./libraries/ConfigWords.sol";
 
 /// @title SafeFirewallGuard
 /// @notice Transaction guard and module guard bound to a single Safe v1.5.0 (ADR 0001, ADR 0007).
@@ -42,10 +45,6 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
 
     /// @dev ADR 0019 rejects using a module transaction hash.
     bytes32 private constant NO_MODULE_TX_HASH = bytes32(0);
-    /// @dev The key of guardian-change items (ADR 0023, D6).
-    bytes32 private constant GUARDIAN_KEY = keccak256("safe-firewall.key.guardian");
-    /// @dev The key of escape items. Not reduced by any power-reducing change.
-    bytes32 private constant ESCAPE_KEY = keccak256("safe-firewall.key.escape");
     /// @dev `setGuard(address)` / `setModuleGuard(address)` calldata: selector + one ABI word.
     uint256 private constant ONE_ARG_CALLDATA = 36;
     /// @dev `queueEscape(address,bytes32)` calldata: selector + two ABI words.
@@ -53,8 +52,6 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     uint256 private constant SELECTOR_SIZE = 4;
     uint256 private constant ADDRESS_BITS = 160;
     uint256 private constant ABI_WORD = 32;
-    /// @dev The key prefix of `enableModule(m)` items: each module has its own key (ADR 0024, 5.7).
-    bytes32 private constant MODULE_KEY = keccak256("safe-firewall.key.module");
 
     /// @dev What the pre-check authorized for the post-check (ADR 0024, 5.2).
     enum SelfCallMode {
@@ -86,10 +83,18 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     mapping(bytes32 id => Item) private _items;
     mapping(bytes32 key => uint64) private _keyEpochs;
     mapping(bytes32 id => EscapeTarget) private _escapes;
-    mapping(address target => bytes32 id) private _pendingEscapes;
+    /// @dev The queued escape item per target. Internal only so the test harness can read it
+    ///      (ADR 0026, S.Q1: the per-kind views are gone).
+    mapping(address target => bytes32 id) internal _pendingEscapes;
     mapping(bytes32 id => address) private _guardianChanges;
-    /// @dev The queued self-call item for each exact calldata hash (ADR 0024, 5.1). QUEUED items only.
-    mapping(bytes32 dataHash => bytes32 id) private _pendingSelfCalls;
+    /// @dev The queued exact-call item per call hash `keccak256(abi.encode(target, operation, data))`
+    ///      (ADR 0024 5.1, ADR 0026 G.Q1). QUEUED items only. Internal for the test harness.
+    mapping(bytes32 callHash => bytes32 id) internal _pendingCalls;
+    /// @dev Live config values per key, in the `ConfigWords` layout (ADR 0025, ADR 0026 S.Q2). A zero
+    ///      header means "not set".
+    mapping(bytes32 key => bytes32[5]) private _config;
+    /// @dev What a queued config item writes to `_config[item.key]` when it executes.
+    mapping(bytes32 id => bytes32[5]) private _pendingWords;
 
     /// @dev The execution currently being guarded. `NONE` means no execution is active, so this
     ///      one variable is both the reentrancy flag and the path record (ADR 0005, ADR 0007).
@@ -174,7 +179,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _rejectCallToGuard(to, value, data, operation, ExecutionPath.SIGNED); // step 7 (ADR 0018)
         _requireExpectedSingleton(); // step 8 (ADR 0020, I2.23)
         _snapshotProtectedState(); // step 9 (ADR 0020)
-        _checkCall(to, value, data, operation, ExecutionPath.SIGNED); // step 10, policy pipeline (ADR 0003)
+        _checkCall(to, value, _wholeView(data), operation, ExecutionPath.SIGNED); // step 10 (ADR 0003)
         _checkBatch(to, value, data, operation); // step 10, each inner call of a batch (ADR 0003)
     }
 
@@ -221,7 +226,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _rejectCallToGuard(to, value, data, operation, ExecutionPath.MODULE); // step 7 (ADR 0018)
         _requireExpectedSingleton(); // step 8 (ADR 0020, I2.23)
         _snapshotProtectedState(); // step 9 (ADR 0020)
-        _checkCall(to, value, data, operation, ExecutionPath.MODULE); // step 10 (threat model §3.3)
+        _checkCall(to, value, _wholeView(data), operation, ExecutionPath.MODULE); // step 10 (threat model §3.3)
         return NO_MODULE_TX_HASH;
     }
 
@@ -248,7 +253,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         bytes32 pending = _pendingEscapes[target];
         if (pending != bytes32(0) && _isLive(pending)) revert EscapeAlreadyPending(target, pending);
 
-        id = _queue(ItemKind.ESCAPE, ESCAPE_KEY, abi.encode(target, codehash));
+        id = _queue(ItemKind.ESCAPE, ItemKeys.escape(), abi.encode(target, codehash));
         _escapes[id] = EscapeTarget({target: target, codehash: codehash});
         _pendingEscapes[target] = id;
     }
@@ -263,85 +268,95 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         _cancel(id, item, SAFE);
     }
 
-    // ------------------------------------------------------------------------------- self-calls
+    // ------------------------------------------------------------- queue / execute / cancel (ADR 0026)
 
     /// @inheritdoc ISafeFirewallGuard
-    /// @dev ADR 0024 5.1: the selector is one of the six timelocked functions and the encoding is
-    ///      canonical (I5.16); `enableModule` must fit under MAX_MODULES now (5.5); one pending item
-    ///      per exact calldata. The key is the calldata hash, except `enableModule(m)`, keyed by module
-    ///      `m` so that `disableModule(m)` supersedes it (5.7, 5.11).
-    function queueSelfCall(bytes calldata data) external override returns (bytes32 id) {
+    /// @dev GuardPolicy checks the payload is canonical (S.Q1). EXACT_CALL (ADR 0024 5.1): only a
+    ///      timelocked Safe self-call has a delay class before Phase 8; `enableModule` must fit under
+    ///      MAX_MODULES now (5.5); one pending item per exact call. The key is the call hash, except
+    ///      `enableModule(m)`, keyed by module `m` so that `disableModule(m)` supersedes it (5.7,
+    ///      5.11). The payload is canonical, so `keccak256(payload)` is the call hash.
+    function queue(ItemKind kind, bytes calldata payload) external override returns (bytes32 id) {
         _requireSignedPath();
-        bytes memory d = data;
-        (bytes4 selector, address module) = _policy.queueableSelfCall(d);
-
-        bytes32 dataHash = keccak256(d);
-        bytes32 key = dataHash;
-        if (selector == ISafe.enableModule.selector) {
-            if (SafeSlots.modules(SAFE).length + 1 > SafeSlots.MAX_MODULES) {
+        bytes memory p = payload;
+        if (kind == ItemKind.GUARDIAN_CHANGE) {
+            address newGuardian = _policy.decodeGuardianChange(p);
+            _requireValidGuardian(newGuardian);
+            id = _queue(kind, ItemKeys.guardian(), p);
+            _guardianChanges[id] = newGuardian;
+        } else if (kind == ItemKind.EXACT_CALL) {
+            (bytes32 key, bytes4 selector) = _policy.decodeExactCall(p, SAFE);
+            if (selector == ISafe.enableModule.selector && SafeSlots.modules(SAFE).length + 1 > SafeSlots.MAX_MODULES) {
                 revert TooManyModules(SafeSlots.MAX_MODULES);
             }
-            key = _moduleKey(module);
+            bytes32 callHash = keccak256(p);
+            bytes32 pending = _pendingCalls[callHash];
+            if (pending != bytes32(0) && _isLive(pending)) revert CallAlreadyPending(callHash, pending);
+            id = _queue(kind, key, p);
+            _pendingCalls[callHash] = id;
+        } else {
+            // Config kinds (ADR 0025). GuardPolicy rejects every other kind with KindNotQueueable,
+            // so escapes are queued only through queueEscape (R1).
+            (bytes32 key, bytes32[5] memory words) =
+                _policy.decodeConfig(kind, p, [SAFE, address(this), MULTISEND_CALL_ONLY, PERMIT2]);
+            id = _queue(kind, key, p);
+            _pendingWords[id] = words;
         }
-        bytes32 pending = _pendingSelfCalls[dataHash];
-        if (pending != bytes32(0) && _isLive(pending)) revert SelfCallAlreadyPending(dataHash, pending);
-
-        id = _queue(ItemKind.SELF_CALL, key, d);
-        _pendingSelfCalls[dataHash] = id;
     }
 
     /// @inheritdoc ISafeFirewallGuard
-    function pendingSelfCall(bytes32 dataHash) external view override returns (bytes32) {
-        return _pendingSelfCalls[dataHash];
-    }
-
-    // ---------------------------------------------------------------------------- guardian items
-
-    /// @inheritdoc ISafeFirewallGuard
-    function queueGuardianChange(address newGuardian) external override returns (bytes32 id) {
-        _requireSignedPath();
-        _requireValidGuardian(newGuardian);
-        id = _queue(ItemKind.GUARDIAN_CHANGE, GUARDIAN_KEY, abi.encode(newGuardian));
-        _guardianChanges[id] = newGuardian;
-    }
-
-    /// @inheritdoc ISafeFirewallGuard
-    function executeGuardianChange(bytes32 id) external override {
+    /// @dev ESCAPE runs as the `setGuard` transaction and EXACT_CALL as the exact call itself (D2).
+    ///      A config item writes its words at its key. A removal since queueing has superseded it
+    ///      (ADR 0025 §2), so `_requireExecutable` reverts `ItemSuperseded`.
+    function execute(bytes32 id) external override {
         _requireSignedPath();
         Item storage item = _requireQueued(id);
-        if (item.kind != ItemKind.GUARDIAN_CHANGE) revert WrongItemKind(id, ItemKind.GUARDIAN_CHANGE, item.kind);
+        ItemKind kind = item.kind;
+        if (kind == ItemKind.ESCAPE || kind == ItemKind.EXACT_CALL) revert KindNotExecutable(id, kind);
         _requireExecutable(id);
 
         item.status = ItemStatus.EXECUTED;
-        address previous = _guardian;
-        address current = _guardianChanges[id];
-        _guardian = current;
-        emit Executed(id, ItemKind.GUARDIAN_CHANGE);
-        emit GuardianChanged(previous, current);
-    }
-
-    // ------------------------------------------------------------------------------ cancel / expiry
-
-    /// @inheritdoc ISafeFirewallGuard
-    function cancel(bytes32 id) external override {
-        _requireSignedPath();
-        Item storage item = _requireQueued(id);
-        if (item.kind == ItemKind.ESCAPE) revert EscapeRequiresCancelEscape(id);
-        _clearPendingSelfCall(id, item);
-        _cancel(id, item, SAFE);
-    }
-
-    /// @inheritdoc ISafeFirewallGuard
-    /// @dev Cancelling only reduces power (P1). The guardian can't cancel escape items or guardian
-    ///      changes, so a rogue guardian can't keep the Safe frozen or block its own removal (ADR 0008).
-    function guardianCancel(bytes32 id) external override {
-        if (msg.sender != _guardian) revert NotGuardian(msg.sender);
-        Item storage item = _requireQueued(id);
-        if (item.kind == ItemKind.ESCAPE || item.kind == ItemKind.GUARDIAN_CHANGE) {
-            revert GuardianCannotCancel(id, item.kind);
+        if (kind == ItemKind.GUARDIAN_CHANGE) {
+            address previous = _guardian;
+            address current = _guardianChanges[id];
+            _guardian = current;
+            emit Executed(id, kind);
+            emit GuardianChanged(previous, current);
+        } else {
+            _config[item.key] = _pendingWords[id];
+            emit Executed(id, kind);
         }
-        _clearPendingSelfCall(id, item);
-        _cancel(id, item, msg.sender);
+    }
+
+    /// @inheritdoc ISafeFirewallGuard
+    /// @dev Immediate, because it only reduces power (P1). GuardPolicy derives the key and rejects
+    ///      non-removable kinds. Deleting a missing entry changes nothing, but the epoch still advances,
+    ///      which supersedes any pending add for the key (ADR 0025 amendment).
+    function remove(ItemKind kind, bytes calldata payload) external override {
+        _requireSignedPath();
+        bytes32 key = _policy.removalKey(kind, payload);
+        delete _config[key];
+        _advanceKeyEpoch(key);
+    }
+
+    /// @inheritdoc ISafeFirewallGuard
+    /// @dev The Safe is checked first, so a guardian that is the Safe has only the Safe's powers.
+    ///      Cancelling only reduces power (P1). The guardian can't cancel escape items or guardian
+    ///      changes, so a rogue guardian can't keep the Safe frozen or block its own removal (ADR 0008).
+    function cancel(bytes32 id) external override {
+        address by = msg.sender;
+        bool bySafe = by == SAFE;
+        if (bySafe) _requireSignedPath();
+        else if (by != _guardian) revert NotGuardian(by);
+        Item storage item = _requireQueued(id);
+        ItemKind kind = item.kind;
+        if (bySafe) {
+            if (kind == ItemKind.ESCAPE) revert EscapeRequiresCancelEscape(id);
+        } else if (kind == ItemKind.ESCAPE || kind == ItemKind.GUARDIAN_CHANGE) {
+            revert GuardianCannotCancel(id, kind);
+        }
+        _clearPendingCall(id, item);
+        _cancel(id, item, by);
     }
 
     /// @inheritdoc ISafeFirewallGuard
@@ -353,7 +368,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         if (block.timestamp < item.expiresAt) revert NotExpiredYet(id, item.expiresAt);
         item.status = ItemStatus.EXPIRED;
         if (item.kind == ItemKind.ESCAPE) _clearPendingEscape(id);
-        _clearPendingSelfCall(id, item);
+        _clearPendingCall(id, item);
         emit Expired(id, item.kind);
     }
 
@@ -384,11 +399,6 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         return _keyEpochs[key];
     }
 
-    /// @inheritdoc ISafeFirewallGuard
-    function pendingEscape(address target) external view override returns (bytes32) {
-        return _pendingEscapes[target];
-    }
-
     /// @notice True for `ITransactionGuard`, `IModuleGuard` and `IERC165`. The Safe checks the
     ///         first two in `setGuard` / `setModuleGuard` (GuardManager.sol:72, ModuleManager.sol:259).
     function supportsInterface(bytes4 interfaceId) external pure override returns (bool) {
@@ -400,23 +410,55 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
 
     /// @dev Policy step 10 (ADR 0024 5.6), for a top-level call and for each batch entry:
     ///      - the delegatecall rule: on the signed path a DelegateCall may only target
-    ///        MULTISEND_CALL_ONLY (ADR 0003); on the module path it is never allowed (threat model §3.3);
-    ///      - the self-call rule for every Call to SAFE (ADR 0016, ADR 0024).
-    ///      Batch entries reach it with only the first 4 bytes of their calldata (or fewer, if shorter):
-    ///      enough for the self-call rule, which rejects every entry to SAFE. A rule that needs entry
-    ///      parameters must change that (docs/progress.md, Phase 6).
+    ///        MULTISEND_CALL_ONLY (ADR 0003); on the module path it is never allowed (threat model
+    ///        §3.3). So allowlist entries authorise only `Call` (A14);
+    ///      - the self-call rule for every Call to SAFE (ADR 0016, ADR 0024);
+    ///      - the allowlist for every other Call (ADR 0017, ADR 0025), except a top-level call to the
+    ///        guard that step 7 already admitted (ADR 0018).
+    ///      `data` is a view of the call's calldata: the whole calldata for a top-level call, the
+    ///      entry's slice of the MultiSend buffer for a batch entry (ADR 0020 amendment).
     ///      `internal virtual` only so test subclasses can disable it. Nothing in `src/` may override
     ///      it (script/check-seam-overrides.sh).
-    function _checkCall(address to, uint256 value, bytes memory data, Enum.Operation operation, ExecutionPath path)
-        internal
-        virtual
-    {
+    function _checkCall(
+        address to,
+        uint256 value,
+        CallViewReader.CallView memory data,
+        Enum.Operation operation,
+        ExecutionPath path
+    ) internal virtual {
         if (operation == Enum.Operation.DelegateCall) {
             if (path == ExecutionPath.MODULE) revert ModuleDelegateCallNotAllowed(to);
             if (to != MULTISEND_CALL_ONLY) revert DelegateCallNotAllowed(to);
             return;
         }
         if (to == SAFE) _checkSelfCall(value, data, path);
+        else if (to != address(this)) _checkAllowed(to, value, data);
+    }
+
+    /// @dev Step 5 of the spec pipeline (ADR 0017, ADR 0025). Deny by default. It reads only storage
+    ///      and the call's own bytes, never the target's code, so EIP-7702 delegation changes
+    ///      nothing (A13).
+    function _checkAllowed(address to, uint256 value, CallViewReader.CallView memory data) private view {
+        uint256 n = data.length;
+        if (n == 0) {
+            if (_config[ItemKeys.valueRecipient(to)][0] == 0) revert RecipientNotAllowed(to, value);
+            return;
+        }
+        if (n < SELECTOR_SIZE) revert CalldataTooShort(to, n);
+        bytes4 selector = CallViewReader.selector(data);
+        bytes32[5] storage entry = _config[ItemKeys.allowEntry(to, selector)];
+        uint256 header = uint256(entry[0]);
+        if (header == 0) revert CallNotAllowed(to, selector);
+        if (value != 0 && header & ConfigWords.ALLOW_VALUE == 0) revert ValueNotAllowed(to, selector, value);
+        uint256 count = header & ConfigWords.COUNT_MASK;
+        for (uint256 i = 0; i < count; i++) {
+            uint8 index = uint8(header >> (ConfigWords.BYTE_BITS * (i + 1)));
+            uint256 offset = SELECTOR_SIZE + uint256(index) * ABI_WORD;
+            if (n < offset + ABI_WORD) revert ConstraintOutOfRange(to, selector, index, n);
+            bytes32 actual = CallViewReader.word(data, offset);
+            bytes32 expected = entry[i + 1];
+            if (actual != expected) revert ConstraintViolated(to, selector, index, actual, expected);
+        }
     }
 
     /// @dev Post-check comparison (ADR 0020). The singleton is read first, through the proxy's own
@@ -634,10 +676,9 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     /// @dev The closed list of guard functions the Safe may call (I4.19). Hooks are never on it.
     function _isSafeCallable(bytes4 selector) private pure returns (bool) {
         return selector == ISafeFirewallGuard.queueEscape.selector
-            || selector == ISafeFirewallGuard.cancelEscape.selector
-            || selector == ISafeFirewallGuard.queueGuardianChange.selector
-            || selector == ISafeFirewallGuard.executeGuardianChange.selector
-            || selector == ISafeFirewallGuard.cancel.selector || selector == ISafeFirewallGuard.queueSelfCall.selector;
+            || selector == ISafeFirewallGuard.cancelEscape.selector || selector == ISafeFirewallGuard.queue.selector
+            || selector == ISafeFirewallGuard.execute.selector || selector == ISafeFirewallGuard.cancel.selector
+            || selector == ISafeFirewallGuard.remove.selector;
     }
 
     /// @dev Step 8 (ADR 0020, I2.23): catches a Safe that was already compromised before this
@@ -666,22 +707,20 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             MultiSendDecoder.Entry memory entry = entries[i];
             if (entry.to == address(this)) revert GuardCallRejected(MultiSendDecoder.selectorOf(data, entry));
             if (entry.to == MULTISEND_CALL_ONLY) revert NestedBatchNotAllowed(i);
-            _checkCall(entry.to, entry.value, _entryPrefix(data, entry), Enum.Operation.Call, ExecutionPath.SIGNED);
+            _checkCall(
+                entry.to,
+                entry.value,
+                CallViewReader.CallView({buf: data, offset: entry.dataOffset, length: entry.dataLength}),
+                Enum.Operation.Call,
+                ExecutionPath.SIGNED
+            );
         }
         _inBatchEntry = false;
     }
 
-    /// @dev Up to the first 4 bytes of an entry's calldata, as `bytes`. See `_checkCall`.
-    function _entryPrefix(bytes memory data, MultiSendDecoder.Entry memory entry)
-        private
-        pure
-        returns (bytes memory prefix)
-    {
-        uint256 n = entry.dataLength < SELECTOR_SIZE ? entry.dataLength : SELECTOR_SIZE;
-        prefix = new bytes(n);
-        for (uint256 i = 0; i < n; i++) {
-            prefix[i] = bytes1(MemoryReader.readUint8(data, entry.dataOffset + i));
-        }
+    /// @dev A top-level call's view: its whole calldata.
+    function _wholeView(bytes memory data) private pure returns (CallViewReader.CallView memory) {
+        return CallViewReader.CallView({buf: data, offset: 0, length: data.length});
     }
 
     // ------------------------------------------------------------------------- self-calls (internal)
@@ -694,11 +733,15 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     ///      - A timelocked selector: a matured item for the exact calldata (5.1).
     ///      - Anything else, including setGuard/setModuleGuard without a pending escape: rejected (I5.8).
     ///      The selector classification and the canonical check run in GuardPolicy (ADR 0026).
-    function _checkSelfCall(uint256 value, bytes memory data, ExecutionPath path) private {
-        bytes4 selector = _selectorOf(data);
-        if (path != ExecutionPath.SIGNED || _inBatchEntry || value != 0 || data.length < SELECTOR_SIZE) {
+    function _checkSelfCall(uint256 value, CallViewReader.CallView memory view_, ExecutionPath path) private {
+        bytes4 selector = CallViewReader.paddedSelector(view_);
+        if (path != ExecutionPath.SIGNED || _inBatchEntry || value != 0 || view_.length < SELECTOR_SIZE) {
             revert SelfCallNotAllowed(selector);
         }
+        // Only a top-level signed call gets here, and its view is its whole calldata. If a batch entry
+        // ever did, `buf` would be the whole MultiSend buffer: its hash matches no item and its
+        // selector isn't a Safe function, so this fails closed.
+        bytes memory data = view_.buf;
         (bool isDisable, uint256 mask, address prev, address module) = _policy.classifySelfCall(data);
         if (isDisable) {
             _selfCallMode = SelfCallMode.DISABLE_MODULE;
@@ -707,9 +750,9 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             return;
         }
 
-        bytes32 dataHash = keccak256(data);
-        bytes32 id = _pendingSelfCalls[dataHash];
-        if (id == bytes32(0)) revert SelfCallNotQueued(dataHash);
+        bytes32 callHash = keccak256(abi.encode(SAFE, Enum.Operation.Call, data));
+        bytes32 id = _pendingCalls[callHash];
+        if (id == bytes32(0)) revert CallNotQueued(callHash);
         _requireExecutable(id);
         if (selector == ISafe.enableModule.selector && _snapModuleCount + 1 > SafeSlots.MAX_MODULES) {
             revert TooManyModules(SafeSlots.MAX_MODULES);
@@ -727,10 +770,10 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
             bytes32 id = _selfCallItem;
             Item storage item = _items[id];
             item.status = ItemStatus.EXECUTED;
-            _clearPendingSelfCall(id, item);
-            emit Executed(id, ItemKind.SELF_CALL);
+            _clearPendingCall(id, item);
+            emit Executed(id, ItemKind.EXACT_CALL);
         } else if (mode == SelfCallMode.DISABLE_MODULE) {
-            _advanceKeyEpoch(_moduleKey(_disableTarget));
+            _advanceKeyEpoch(ItemKeys.module(_disableTarget));
         }
     }
 
@@ -745,19 +788,10 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
         }
     }
 
-    function _moduleKey(address module) private pure returns (bytes32) {
-        return keccak256(abi.encode(MODULE_KEY, module));
-    }
-
-    function _clearPendingSelfCall(bytes32 id, Item storage item) private {
-        if (item.kind != ItemKind.SELF_CALL) return;
-        if (_pendingSelfCalls[item.payloadHash] == id) delete _pendingSelfCalls[item.payloadHash];
-    }
-
-    /// @dev The first 4 bytes, zero-padded when `data` is shorter (as `_rejectCallToGuard` reports).
-    function _selectorOf(bytes memory data) private pure returns (bytes4) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return bytes4(data); // intended: first 4 bytes = selector, zero-padded
+    /// @dev An EXACT_CALL item's payload hash is its call hash (canonical payload, G.Q1).
+    function _clearPendingCall(bytes32 id, Item storage item) private {
+        if (item.kind != ItemKind.EXACT_CALL) return;
+        if (_pendingCalls[item.payloadHash] == id) delete _pendingCalls[item.payloadHash];
     }
 
     function _bit(ProtectedField field) private pure returns (uint256) {
@@ -825,7 +859,7 @@ contract SafeFirewallGuard is ISafeFirewallGuard {
     function _delay(ItemKind kind) private pure returns (uint256) {
         if (kind == ItemKind.ESCAPE) return ESCAPE_DELAY;
         if (kind == ItemKind.GUARDIAN_CHANGE) return GUARDIAN_DELAY;
-        if (kind == ItemKind.SELF_CALL) return ESCAPE_DELAY; // ADR 0016: the 72h escape class
+        if (kind == ItemKind.EXACT_CALL) return ESCAPE_DELAY; // ADR 0016: the 72h escape class
         return CONFIG_DELAY;
     }
 

@@ -17,6 +17,7 @@ abstract contract RefundBanTest is FirewallTestBase {
     function setUp() public virtual override {
         super.setUp();
         recipient = _eoa("recipient");
+        _allowRecipient(recipient); // Phase 6: ordinary calls need an entry (I1.11 flip)
     }
 
     function _refundError(uint256 gasPrice, address gasToken, address refundReceiver)

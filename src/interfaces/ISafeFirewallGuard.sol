@@ -28,8 +28,28 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     enum ItemKind {
         ESCAPE, // guard removal or replacement (ADR 0014), 72h
         GUARDIAN_CHANGE, // guardian replacement (ADR 0008), 48h
-        CONFIG, // guard configuration (Phases 6-7), 48h
-        SELF_CALL // timelocked Safe self-call (ADR 0016, ADR 0024), 72h
+        ALLOW_ENTRY, // allowlist entry: add or whole-entry replacement (ADR 0025), 48h
+        EXACT_CALL, // timelocked exact call; a self-call is target == SAFE (ADR 0024, ADR 0026), 72h
+        VALUE_RECIPIENT // value recipient for empty-calldata transfers (ADR 0017, ADR 0025), 48h
+    }
+
+    /// @notice Key families (ADR 0023 D6 amendment). Every timelock key is
+    ///         `keccak256(abi.encode(family, fields...))`, so keys of different families never
+    ///         collide. Separate from `ItemKind`: `MODULE` is a family but not a kind.
+    enum KeyFamily {
+        ESCAPE, // no fields
+        GUARDIAN, // no fields
+        MODULE, // (module)
+        EXACT_CALL, // (target, operation, data)
+        ALLOW_ENTRY, // (target, selector)
+        VALUE_RECIPIENT // (target)
+    }
+
+    /// @notice One allowlist constraint: head word `index` (calldata offset `4 + 32 * index`) must
+    ///         equal `value` exactly, compared as a raw word (ADR 0025 §1).
+    struct Constraint {
+        uint8 index;
+        bytes32 value;
     }
 
     enum ItemStatus {
@@ -112,14 +132,45 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     /// @notice A call to the Safe itself that no rule permits (I5.7-I5.9, I5.11-I5.13). Calldata shorter
     ///         than 4 bytes reports a zero-padded selector.
     error SelfCallNotAllowed(bytes4 selector);
-    /// @notice A timelocked self-call with no queued item for this exact calldata (I5.1).
-    error SelfCallNotQueued(bytes32 dataHash);
-    /// @notice An item for this exact calldata is already queued (I5.3).
-    error SelfCallAlreadyPending(bytes32 dataHash, bytes32 id);
-    /// @notice `queueSelfCall` with a selector that is not one of the six timelocked functions (I5.16).
-    error SelfCallNotTimelocked(bytes4 selector);
-    /// @notice `queueSelfCall` calldata with the wrong ABI length or a dirty address word (I5.16).
+    /// @notice A timelocked call with no queued item for this exact call (I5.1).
+    ///         `callHash = keccak256(abi.encode(target, operation, data))` (ADR 0026, G.Q1).
+    error CallNotQueued(bytes32 callHash);
+    /// @notice An item for this exact call is already queued (I5.3).
+    error CallAlreadyPending(bytes32 callHash, bytes32 id);
+    /// @notice An EXACT_CALL payload whose call has no delay class: before Phase 8, anything but a
+    ///         Safe self-call (`Call`) to one of the six timelocked functions (I5.16, ADR 0024).
+    error CallNotTimelocked(address target, uint8 operation, bytes4 selector);
+    /// @notice Self-call calldata with the wrong ABI length or a dirty address word (I5.16).
     error SelfCallNotCanonical(bytes4 selector);
+
+    // ---- generic queue / execute (ADR 0026, S.Q1) ----
+
+    /// @notice `queue` with a kind that has no `queue` path (ESCAPE uses `queueEscape`, R1).
+    error KindNotQueueable(ItemKind kind);
+    /// @notice `execute` on a kind that isn't executed through `execute`: ESCAPE runs as the
+    ///         `setGuard` transaction and EXACT_CALL as the exact call itself (ADR 0023, D2).
+    error KindNotExecutable(bytes32 id, ItemKind kind);
+    /// @notice A `queue` or `remove` payload that isn't the one canonical ABI encoding for its kind.
+    error PayloadNotCanonical(ItemKind kind, uint256 length);
+    /// @notice `remove` with a kind that has no immediate removal (escapes: `cancelEscape` only).
+    error KindNotRemovable(ItemKind kind);
+
+    // ---- allowlist (ADR 0017, ADR 0025) ----
+
+    /// @notice A call with at least 4 bytes of calldata and no entry for (target, selector) (A1).
+    error CallNotAllowed(address target, bytes4 selector);
+    /// @notice An empty-calldata call to a target that isn't a value recipient (A4).
+    error RecipientNotAllowed(address target, uint256 value);
+    /// @notice `value > 0` on an entry without `allowValue` (A4).
+    error ValueNotAllowed(address target, bytes4 selector, uint256 value);
+    /// @notice Calldata of 1-3 bytes (A5).
+    error CalldataTooShort(address target, uint256 length);
+    /// @notice Calldata too short to hold the constrained head word `index` (A2).
+    error ConstraintOutOfRange(address target, bytes4 selector, uint8 index, uint256 length);
+    /// @notice Head word `index` differs from the entry's required value (A2).
+    error ConstraintViolated(address target, bytes4 selector, uint8 index, bytes32 actual, bytes32 expected);
+    /// @notice A forbidden entry target or value recipient, rejected at queue time (A7, ADR 0025 §3).
+    error TargetForbidden(address target);
 
     /// @notice A signed transaction set a gas refund field (ADR 0010).
     error RefundNotAllowed(uint256 gasPrice, address gasToken, address refundReceiver);
@@ -222,24 +273,31 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     /// @notice Cancel an escape item. Signed path, R1 (ADR 0008, 0014).
     function cancelEscape(bytes32 id) external;
 
-    /// @notice Queue a guardian replacement (48h). Signed path. The guardian can't cancel it.
-    function queueGuardianChange(address newGuardian) external returns (bytes32 id);
+    /// @notice Queue a timelocked item. Signed path. `payload` is the canonical ABI encoding for
+    ///         `kind` (ADR 0026, S.Q1):
+    ///         - GUARDIAN_CHANGE (48h): `abi.encode(address newGuardian)`. The guardian can't cancel it.
+    ///         - EXACT_CALL (72h): `abi.encode(address target, Enum.Operation operation, bytes data)`.
+    ///           The signers later sign exactly that call (ADR 0024, 5.1).
+    ///         - ALLOW_ENTRY (48h): `abi.encode(address target, bytes4 selector, bool allowValue,
+    ///           Constraint[] constraints)`, at most 4 constraints (ADR 0025).
+    ///         - VALUE_RECIPIENT (48h): `abi.encode(address target)`.
+    ///         Entry targets and value recipients may not be SAFE, the guard, address(0),
+    ///         MULTISEND_CALL_ONLY or PERMIT2 (ADR 0025 §3).
+    function queue(ItemKind kind, bytes calldata payload) external returns (bytes32 id);
 
-    /// @notice Execute a matured guardian change. Signed path only (ADR 0023, D2).
-    function executeGuardianChange(bytes32 id) external;
+    /// @notice Execute a matured GUARDIAN_CHANGE, ALLOW_ENTRY or VALUE_RECIPIENT item. Signed path
+    ///         only (ADR 0023, D2).
+    function execute(bytes32 id) external;
 
-    /// @notice Queue a timelocked Safe self-call (72h). Signed path. The signers later sign exactly
-    ///         `data` as a transaction to the Safe (ADR 0024, 5.1).
-    function queueSelfCall(bytes calldata data) external returns (bytes32 id);
+    /// @notice Immediately remove an allowlist entry (`ALLOW_ENTRY`, payload `abi.encode(address
+    ///         target, bytes4 selector)`) or a value recipient (`VALUE_RECIPIENT`, payload
+    ///         `abi.encode(address target)`). Signed path only. Advances the key's epoch and emits
+    ///         `KeyEpochAdvanced` even if nothing was stored (ADR 0025 amendment, 6.Q5).
+    function remove(ItemKind kind, bytes calldata payload) external;
 
-    /// @notice The queued self-call item for `keccak256(data)`, or zero.
-    function pendingSelfCall(bytes32 dataHash) external view returns (bytes32);
-
-    /// @notice Cancel any non-escape item. Signed path.
+    /// @notice Cancel an item. The Safe (signed path) may cancel any non-escape item. The guardian,
+    ///         calling directly, may cancel any item except escapes and guardian changes (ADR 0008).
     function cancel(bytes32 id) external;
-
-    /// @notice Cancel an item. Callable only by the guardian, directly. Not escape or guardian-change items.
-    function guardianCancel(bytes32 id) external;
 
     /// @notice Mark an item expired. Anyone; only after expiry; a no-op if already expired (ADR 0023, D4).
     function markExpired(bytes32 id) external;
@@ -249,9 +307,6 @@ interface ISafeFirewallGuard is ITransactionGuard, IModuleGuard {
     function getItem(bytes32 id) external view returns (Item memory);
 
     function keyEpoch(bytes32 key) external view returns (uint64);
-
-    /// @notice The pending escape item for `target`, or zero.
-    function pendingEscape(address target) external view returns (bytes32);
 
     function ESCAPE_DELAY() external view returns (uint256);
 

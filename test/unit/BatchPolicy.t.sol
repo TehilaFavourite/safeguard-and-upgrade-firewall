@@ -23,6 +23,10 @@ abstract contract BatchPolicyTest is FirewallTestBase {
         super.setUp();
         alice = _eoa("alice");
         bob = _eoa("bob");
+        ConfigItem[] memory items = new ConfigItem[](2); // Phase 6 (I1.11 flip)
+        items[0] = _recipientItem(alice);
+        items[1] = _recipientItem(bob);
+        _apply(items);
     }
 
     function _execBatchExpectRevert(bytes memory packed, bytes memory revertData) internal {

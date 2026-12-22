@@ -13,11 +13,9 @@ naming-convention IGuardFactory.VERSION  # 5-8
 too-many-digits GuardFactory.constructor  # 9
 immutable-states SafeFirewallGuard._expectedSingleton  # 10
 assembly MemoryReader._load  # 12
-timestamp SafeFirewallGuard.queueEscape  # 13-16
 timestamp SafeFirewallGuard.markExpired  # 13-16
 timestamp SafeFirewallGuard._requireExecutable  # 13-16
 timestamp SafeFirewallGuard._isLive  # 13-16
-timestamp SafeFirewallGuard.queueSelfCall  # 23
 low-level-calls SafeFirewallGuard._staticWord  # 18
 naming-convention ISafeFirewallGuard.ESCAPE_DELAY  # 19-22
 naming-convention ISafeFirewallGuard.CONFIG_DELAY  # 19-22

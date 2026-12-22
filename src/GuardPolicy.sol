@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.28;
 
+import {Enum} from "./interfaces/Enum.sol";
 import {ISafe} from "./interfaces/ISafe.sol";
 import {ISafeFirewallGuard} from "./interfaces/ISafeFirewallGuard.sol";
 import {MultiSendDecoder} from "./libraries/MultiSendDecoder.sol";
 import {MemoryReader} from "./libraries/MemoryReader.sol";
+import {ItemKeys} from "./libraries/ItemKeys.sol";
+import {ConfigWords} from "./libraries/ConfigWords.sol";
 
 /// @title GuardPolicy
 /// @notice Stateless computation for SafeFirewallGuard (ADR 0026). One shared deployment per chain.
@@ -19,6 +22,12 @@ contract GuardPolicy {
     uint256 private constant SELECTOR_SIZE = 4;
     uint256 private constant ABI_WORD = 32;
     uint256 private constant ADDRESS_BITS = 160;
+    /// @dev EXACT_CALL head: target, operation, data offset, data length.
+    uint256 private constant HEAD_WORDS = 4;
+    /// @dev ALLOW_ENTRY head: target, selector, allowValue, array offset, array length.
+    uint256 private constant ENTRY_HEAD_WORDS = 5;
+    /// @dev A bytes4 word's value bits: shifting them out leaves the padding, which must be zero.
+    uint256 private constant SELECTOR_BITS = 32;
     // SENTINEL_MODULES, lib/safe-smart-account/contracts/base/ModuleManager.sol:62
     address private constant SENTINEL_MODULES = address(0x1);
 
@@ -52,18 +61,124 @@ contract GuardPolicy {
         if (mask == 0) revert ISafeFirewallGuard.SelfCallNotAllowed(selector);
     }
 
-    /// @notice Queue-time check (I5.16): a timelocked selector, with the exact ABI length and clean
-    ///         address words.
-    /// @return selector The function selector.
-    /// @return module For `enableModule`: the module, which keys the item (5.11); otherwise zero.
-    function queueableSelfCall(bytes memory data) external pure returns (bytes4 selector, address module) {
+    // ---------------------------------------------------------------- queue payloads (ADR 0026, S.Q1)
+
+    /// @notice GUARDIAN_CHANGE payload: exactly `abi.encode(address newGuardian)`, with a clean
+    ///         address word. Reverts `PayloadNotCanonical(GUARDIAN_CHANGE, length)` otherwise.
+    function decodeGuardianChange(bytes memory payload) external pure returns (address newGuardian) {
+        return _addressPayload(ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, payload);
+    }
+
+    /// @notice EXACT_CALL payload: exactly `abi.encode(address target, Enum.Operation operation,
+    ///         bytes data)`. The encoding is unique, so `keccak256(payload)` is the call hash
+    ///         `keccak256(abi.encode(target, operation, data))` (G.Q1). Canonical means: a clean
+    ///         address word, `operation <= 1`, the `data` offset is `0x60`, the length matches
+    ///         `data` padded to a word, and the padding is zero.
+    /// @dev Until Phase 8 adds the registry, only a Safe self-call (`target == safe`, `Call`) to one
+    ///      of the six timelocked selectors has a delay class (ADR 0024 amendment). Everything else
+    ///      reverts `CallNotTimelocked`. The self-call calldata must also be canonical (I5.16).
+    /// @return key The item key: `ItemKeys.module(m)` for `enableModule(m)`, so that
+    ///         `disableModule(m)` supersedes it (5.11); otherwise `ItemKeys.exactCall(target,
+    ///         operation, data)` (ADR 0023 D6 amendment).
+    /// @return selector The selector of `data`.
+    function decodeExactCall(bytes memory payload, address safe) external pure returns (bytes32 key, bytes4 selector) {
+        ISafeFirewallGuard.ItemKind kind = ISafeFirewallGuard.ItemKind.EXACT_CALL;
+        uint256 n = payload.length;
+        if (n < HEAD_WORDS * ABI_WORD) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        uint256 op = MemoryReader.readUint256(payload, ABI_WORD);
+        uint256 dataLength = MemoryReader.readUint256(payload, 3 * ABI_WORD);
+        // After the head: `data` padded to whole words, so the tail is a multiple of 32 and the
+        // padding is shorter than a word. `||` short-circuits, so the subtractions can't underflow.
+        uint256 tail = n - HEAD_WORDS * ABI_WORD;
+        if (
+            MemoryReader.readUint256(payload, 0) >> ADDRESS_BITS != 0 || op > 1
+                || MemoryReader.readUint256(payload, 2 * ABI_WORD) != 3 * ABI_WORD || dataLength > tail
+                || tail % ABI_WORD != 0 || tail - dataLength >= ABI_WORD
+        ) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        for (uint256 i = HEAD_WORDS * ABI_WORD + dataLength; i < n; i++) {
+            if (MemoryReader.readUint8(payload, i) != 0) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        }
+        (address target,, bytes memory data) = abi.decode(payload, (address, uint8, bytes));
         selector = _selectorOf(data);
-        if (data.length < SELECTOR_SIZE || _maskOf(selector) == 0) {
-            revert ISafeFirewallGuard.SelfCallNotTimelocked(selector);
+        if (target != safe || op != 0 || data.length < SELECTOR_SIZE || _maskOf(selector) == 0) {
+            revert ISafeFirewallGuard.CallNotTimelocked(target, uint8(op), selector);
         }
         _requireCanonical(data, selector);
-        if (selector == ISafe.enableModule.selector) module = _addressWord(data, 0);
+        key = selector == ISafe.enableModule.selector
+            ? ItemKeys.module(_addressWord(data, 0))
+            : ItemKeys.exactCall(target, Enum.Operation.Call, data);
     }
+
+    // ---------------------------------------------------------------- config payloads (ADR 0025)
+
+    /// @notice ALLOW_ENTRY and VALUE_RECIPIENT payloads: canonical decoding, the forbidden-target
+    ///         check (ADR 0025 §3) and the packed storage words (`ConfigWords`).
+    ///         - ALLOW_ENTRY: exactly `abi.encode(address target, bytes4 selector, bool allowValue,
+    ///           (uint8 index, bytes32 value)[] constraints)`. That means a clean address word, a
+    ///           clean bytes4 word, a bool word of 0 or 1, the array offset `0x80`, at most 4
+    ///           constraints, the exact length, and clean uint8 index words.
+    ///         - VALUE_RECIPIENT: exactly `abi.encode(address target)`, clean.
+    /// @param forbidden SAFE, the guard, MULTISEND_CALL_ONLY and PERMIT2. `address(0)` is always
+    ///        forbidden.
+    /// @return key `ItemKeys.allowEntry(target, selector)` or `ItemKeys.valueRecipient(target)`.
+    /// @return words The value the guard stores at `key` when the item executes.
+    function decodeConfig(ISafeFirewallGuard.ItemKind kind, bytes memory payload, address[4] memory forbidden)
+        external
+        pure
+        returns (bytes32 key, bytes32[5] memory words)
+    {
+        if (kind == ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT) {
+            address recipient = _addressPayload(kind, payload);
+            _requireAllowedTarget(recipient, forbidden);
+            return (ItemKeys.valueRecipient(recipient), [bytes32(ConfigWords.EXISTS), 0, 0, 0, 0]);
+        }
+        if (kind != ISafeFirewallGuard.ItemKind.ALLOW_ENTRY) revert ISafeFirewallGuard.KindNotQueueable(kind);
+
+        uint256 n = payload.length;
+        if (n < ENTRY_HEAD_WORDS * ABI_WORD) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        uint256 allowValue = MemoryReader.readUint256(payload, 2 * ABI_WORD);
+        uint256 count = MemoryReader.readUint256(payload, 4 * ABI_WORD);
+        // `count` is checked before the length, so the product can't overflow.
+        if (
+            !_cleanAddressWord(payload, 0) || MemoryReader.readUint256(payload, ABI_WORD) << SELECTOR_BITS != 0
+                || allowValue > 1
+                || MemoryReader.readUint256(payload, 3 * ABI_WORD) != ENTRY_HEAD_WORDS * ABI_WORD - ABI_WORD
+                || count > ConfigWords.MAX_CONSTRAINTS || n != (ENTRY_HEAD_WORDS + 2 * count) * ABI_WORD
+        ) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+
+        address target = address(uint160(MemoryReader.readUint256(payload, 0)));
+        _requireAllowedTarget(target, forbidden);
+        uint256 header = ConfigWords.EXISTS | (allowValue == 1 ? ConfigWords.ALLOW_VALUE : 0) | count;
+        for (uint256 i = 0; i < count; i++) {
+            uint256 index = MemoryReader.readUint256(payload, (ENTRY_HEAD_WORDS + 2 * i) * ABI_WORD);
+            if (index > type(uint8).max) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+            header |= index << (ConfigWords.BYTE_BITS * (i + 1));
+            words[i + 1] = bytes32(MemoryReader.readUint256(payload, (ENTRY_HEAD_WORDS + 2 * i + 1) * ABI_WORD));
+        }
+        words[0] = bytes32(header);
+        key = ItemKeys.allowEntry(target, MemoryReader.readBytes4(payload, ABI_WORD));
+    }
+
+    /// @notice The key `remove` deletes and advances (ADR 0025 amendment, 6.Q5). Payloads are
+    ///         `abi.encode(address target, bytes4 selector)` for ALLOW_ENTRY and `abi.encode(address
+    ///         target)` for VALUE_RECIPIENT, canonical. Every other kind reverts `KindNotRemovable`:
+    ///         escapes are cancelled only by `cancelEscape`.
+    function removalKey(ISafeFirewallGuard.ItemKind kind, bytes memory payload) external pure returns (bytes32) {
+        if (kind == ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT) {
+            return ItemKeys.valueRecipient(_addressPayload(kind, payload));
+        }
+        if (kind != ISafeFirewallGuard.ItemKind.ALLOW_ENTRY) revert ISafeFirewallGuard.KindNotRemovable(kind);
+        uint256 n = payload.length;
+        if (
+            n != 2 * ABI_WORD || !_cleanAddressWord(payload, 0)
+                || MemoryReader.readUint256(payload, ABI_WORD) << SELECTOR_BITS != 0
+        ) revert ISafeFirewallGuard.PayloadNotCanonical(kind, n);
+        return ItemKeys.allowEntry(
+            address(uint160(MemoryReader.readUint256(payload, 0))), MemoryReader.readBytes4(payload, ABI_WORD)
+        );
+    }
+
+    // ---------------------------------------------------------------- module lists (ADR 0024)
 
     /// @notice ADR 0024 5.10: `list` with `module` reinserted after `prev` (at the head when `prev`
     ///         is the sentinel), hashed as the guard hashes a module list.
@@ -142,5 +257,26 @@ contract GuardPolicy {
 
     function _bit(ISafeFirewallGuard.ProtectedField field) private pure returns (uint256) {
         return uint256(1) << uint8(field);
+    }
+
+    /// @dev A payload that is exactly one clean address word.
+    function _addressPayload(ISafeFirewallGuard.ItemKind kind, bytes memory payload) private pure returns (address) {
+        if (payload.length != ABI_WORD || !_cleanAddressWord(payload, 0)) {
+            revert ISafeFirewallGuard.PayloadNotCanonical(kind, payload.length);
+        }
+        return address(uint160(MemoryReader.readUint256(payload, 0)));
+    }
+
+    function _cleanAddressWord(bytes memory payload, uint256 offset) private pure returns (bool) {
+        return MemoryReader.readUint256(payload, offset) >> ADDRESS_BITS == 0;
+    }
+
+    /// @dev ADR 0025 §3: never an entry target or a value recipient.
+    function _requireAllowedTarget(address target, address[4] memory forbidden) private pure {
+        bool isForbidden = target == address(0);
+        for (uint256 i = 0; i < forbidden.length; i++) {
+            if (target == forbidden[i]) isForbidden = true;
+        }
+        if (isForbidden) revert ISafeFirewallGuard.TargetForbidden(target);
     }
 }

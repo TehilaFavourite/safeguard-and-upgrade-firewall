@@ -2,6 +2,7 @@
 pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {ISafe} from "safe-smart-account/contracts/interfaces/ISafe.sol";
 import {IModuleManager} from "safe-smart-account/contracts/interfaces/IModuleManager.sol";
 import {IGuardManager} from "safe-smart-account/contracts/interfaces/IGuardManager.sol";
@@ -34,6 +35,10 @@ abstract contract FirewallTestBase is Test {
     address internal constant SENTINEL_MODULES = address(0x1);
     /// @dev Page size large enough to read every module any test creates.
     uint256 internal constant MODULE_READ_PAGE = 64;
+    uint256 internal constant ESCAPE_DELAY = 72 hours; // ADR 0011
+    uint256 internal constant CONFIG_DELAY = 48 hours; // ADR 0011
+    uint256 internal constant GUARDIAN_DELAY = 48 hours; // ADR 0011
+    uint256 internal constant EXPIRY_WINDOW = 14 days; // ADR 0011
 
     struct SafeInfra {
         address singleton;
@@ -292,6 +297,140 @@ abstract contract FirewallTestBase is Test {
 
     function _readSlotAddress(bytes32 slot) internal view returns (address) {
         return abi.decode(safe.getStorageAt(uint256(slot), 1), (address));
+    }
+
+    // ---------------------------------------------------------------- timelock items (ADR 0023)
+
+    /// @dev The id of the single `Queued` event in `logs`.
+    function _queuedId(Vm.Log[] memory logs) internal view returns (bytes32 id) {
+        uint256 found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (
+                logs[i].emitter == address(guard) && logs[i].topics.length > 0
+                    && logs[i].topics[0] == ISafeFirewallGuard.Queued.selector
+            ) {
+                id = logs[i].topics[1];
+                found++;
+            }
+        }
+        require(found == 1, "expected exactly one Queued event");
+    }
+
+    // ---------------------------------------------------------------- allowlist config (ADR 0025)
+
+    function _entryPayload(
+        address target,
+        bytes4 selector,
+        bool allowValue,
+        ISafeFirewallGuard.Constraint[] memory constraints
+    ) internal pure returns (bytes memory) {
+        return abi.encode(target, selector, allowValue, constraints);
+    }
+
+    function _noConstraints() internal pure returns (ISafeFirewallGuard.Constraint[] memory) {
+        return new ISafeFirewallGuard.Constraint[](0);
+    }
+
+    /// @dev Queues every item through the real signed path, waits the 48h config delay once, then
+    ///      executes each (I1.11 flip: fixtures go through the timelock, never a harness shortcut).
+    function _applyConfig(ISafeFirewallGuard.ItemKind[] memory kinds, bytes[] memory payloads) internal {
+        bytes32[] memory ids = new bytes32[](kinds.length);
+        for (uint256 i = 0; i < kinds.length; i++) {
+            vm.recordLogs();
+            assertTrue(
+                _execSigned(
+                    address(guard),
+                    0,
+                    abi.encodeCall(ISafeFirewallGuard.queue, (kinds[i], payloads[i])),
+                    Enum.Operation.Call
+                ),
+                "config queue failed"
+            );
+            ids[i] = _queuedId(vm.getRecordedLogs());
+        }
+        vm.warp(block.timestamp + CONFIG_DELAY);
+        for (uint256 i = 0; i < ids.length; i++) {
+            assertTrue(
+                _execSigned(
+                    address(guard), 0, abi.encodeCall(ISafeFirewallGuard.execute, (ids[i])), Enum.Operation.Call
+                ),
+                "config execute failed"
+            );
+        }
+    }
+
+    struct ConfigItem {
+        ISafeFirewallGuard.ItemKind kind;
+        bytes payload;
+    }
+
+    function _recipientItem(address target) internal pure returns (ConfigItem memory) {
+        return ConfigItem(ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT, abi.encode(target));
+    }
+
+    function _entryItem(address target, bytes4 selector, bool allowValue) internal pure returns (ConfigItem memory) {
+        return ConfigItem(
+            ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, _entryPayload(target, selector, allowValue, _noConstraints())
+        );
+    }
+
+    /// @dev Applies `items` with one 48h wait (fixtures for suites that make ordinary calls).
+    function _apply(ConfigItem[] memory items) internal {
+        ISafeFirewallGuard.ItemKind[] memory kinds = new ISafeFirewallGuard.ItemKind[](items.length);
+        bytes[] memory payloads = new bytes[](items.length);
+        for (uint256 i = 0; i < items.length; i++) {
+            kinds[i] = items[i].kind;
+            payloads[i] = items[i].payload;
+        }
+        _applyConfig(kinds, payloads);
+    }
+
+    function _allowRecipient(address target) internal {
+        _allowRecipients(_one(target));
+    }
+
+    function _allowRecipients(address[] memory targets) internal {
+        ISafeFirewallGuard.ItemKind[] memory kinds = new ISafeFirewallGuard.ItemKind[](targets.length);
+        bytes[] memory payloads = new bytes[](targets.length);
+        for (uint256 i = 0; i < targets.length; i++) {
+            kinds[i] = ISafeFirewallGuard.ItemKind.VALUE_RECIPIENT;
+            payloads[i] = abi.encode(targets[i]);
+        }
+        _applyConfig(kinds, payloads);
+    }
+
+    function _allowEntry(address target, bytes4 selector, bool allowValue) internal {
+        _allowEntry(target, selector, allowValue, _noConstraints());
+    }
+
+    function _allowEntry(
+        address target,
+        bytes4 selector,
+        bool allowValue,
+        ISafeFirewallGuard.Constraint[] memory constraints
+    ) internal {
+        ISafeFirewallGuard.ItemKind[] memory kinds = new ISafeFirewallGuard.ItemKind[](1);
+        bytes[] memory payloads = new bytes[](1);
+        kinds[0] = ISafeFirewallGuard.ItemKind.ALLOW_ENTRY;
+        payloads[0] = _entryPayload(target, selector, allowValue, constraints);
+        _applyConfig(kinds, payloads);
+    }
+
+    function _one(address a) internal pure returns (address[] memory list) {
+        list = new address[](1);
+        list[0] = a;
+    }
+
+    // ---------------------------------------------------------------- exact-call items (ADR 0026, G.Q1)
+
+    /// @dev The canonical EXACT_CALL payload for a Safe self-call: `abi.encode(SAFE, Call, data)`.
+    function _selfCallPayload(bytes memory data) internal view returns (bytes memory) {
+        return abi.encode(address(safe), Enum.Operation.Call, data);
+    }
+
+    /// @dev The call hash of a Safe self-call. It is also the item's payload hash.
+    function _selfCallHash(bytes memory data) internal view returns (bytes32) {
+        return keccak256(_selfCallPayload(data));
     }
 
     // ---------------------------------------------------------------- protected-state encodings (ADR 0020)

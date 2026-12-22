@@ -57,16 +57,25 @@ abstract contract SelfCallTestBase is TimelockTestBase {
         vm.recordLogs();
         assertTrue(
             _execSigned(
-                address(guard), 0, abi.encodeCall(ISafeFirewallGuard.queueSelfCall, (data)), Enum.Operation.Call
+                address(guard),
+                0,
+                abi.encodeCall(
+                    ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(data))
+                ),
+                Enum.Operation.Call
             ),
-            "queueSelfCall failed"
+            "queue(EXACT_CALL) failed"
         );
         id = _queuedId(vm.getRecordedLogs());
     }
 
     function _queueSelfCallExpectRevert(bytes memory data, bytes memory err) internal {
         _execSignedExpectRevert(
-            address(guard), 0, abi.encodeCall(ISafeFirewallGuard.queueSelfCall, (data)), Enum.Operation.Call, err
+            address(guard),
+            0,
+            abi.encodeCall(ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.EXACT_CALL, _selfCallPayload(data))),
+            Enum.Operation.Call,
+            err
         );
     }
 
@@ -94,16 +103,18 @@ abstract contract SelfCallTestBase is TimelockTestBase {
         return abi.encodeWithSelector(ISafeFirewallGuard.SelfCallNotAllowed.selector, selector);
     }
 
-    function _notQueued(bytes memory data) internal pure returns (bytes memory) {
-        return abi.encodeWithSelector(ISafeFirewallGuard.SelfCallNotQueued.selector, keccak256(data));
+    function _notQueued(bytes memory data) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(ISafeFirewallGuard.CallNotQueued.selector, _selfCallHash(data));
     }
 
     function _notCanonical(bytes4 selector) internal pure returns (bytes memory) {
         return abi.encodeWithSelector(ISafeFirewallGuard.SelfCallNotCanonical.selector, selector);
     }
 
-    function _notTimelocked(bytes4 selector) internal pure returns (bytes memory) {
-        return abi.encodeWithSelector(ISafeFirewallGuard.SelfCallNotTimelocked.selector, selector);
+    function _notTimelocked(bytes4 selector) internal view returns (bytes memory) {
+        return abi.encodeWithSelector(
+            ISafeFirewallGuard.CallNotTimelocked.selector, address(safe), uint8(Enum.Operation.Call), selector
+        );
     }
 
     function _tooManyModules() internal pure returns (bytes memory) {
@@ -124,12 +135,12 @@ abstract contract SelfCallTestBase is TimelockTestBase {
 
     function _assertConsumed(bytes32 id, bytes memory data) internal view {
         assertEq(uint8(_status(id)), uint8(ISafeFirewallGuard.ItemStatus.EXECUTED), "item not consumed");
-        assertEq(guard.pendingSelfCall(keccak256(data)), bytes32(0), "item still pending");
+        assertEq(guard.exposedPendingCall(_selfCallHash(data)), bytes32(0), "item still pending");
     }
 
     function _assertStillQueued(bytes32 id, bytes memory data) internal view {
         assertEq(uint8(_status(id)), uint8(ISafeFirewallGuard.ItemStatus.QUEUED), "item not queued");
-        assertEq(guard.pendingSelfCall(keccak256(data)), id, "item not pending");
+        assertEq(guard.exposedPendingCall(_selfCallHash(data)), id, "item not pending");
     }
 
     /// @dev The Queued event's payload for the single Queued event in `logs`.

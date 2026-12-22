@@ -12,31 +12,11 @@ import {SafeFirewallGuardHarness} from "../harness/SafeFirewallGuardHarness.sol"
 
 /// @notice Helpers for the Phase 4 timelock, escape and guardian suites (ADR 0023).
 abstract contract TimelockTestBase is FirewallTestBase {
-    uint256 internal constant ESCAPE_DELAY = 72 hours; // ADR 0011
-    uint256 internal constant CONFIG_DELAY = 48 hours; // ADR 0011
-    uint256 internal constant GUARDIAN_DELAY = 48 hours; // ADR 0011
-    uint256 internal constant EXPIRY_WINDOW = 14 days; // ADR 0011
-
     /// @dev A replacement guard bound to the same Safe, with a different guardian (so a different address).
     function _replacement(string memory label) internal returns (SafeFirewallGuardHarness) {
         ISafeFirewallGuard.FirewallConfig memory cfg = _config();
         cfg.guardian = _eoa(label);
         return new SafeFirewallGuardHarness(cfg);
-    }
-
-    /// @dev The id of the single `Queued` event in `logs`.
-    function _queuedId(Vm.Log[] memory logs) internal view returns (bytes32 id) {
-        uint256 found;
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (
-                logs[i].emitter == address(guard) && logs[i].topics.length > 0
-                    && logs[i].topics[0] == ISafeFirewallGuard.Queued.selector
-            ) {
-                id = logs[i].topics[1];
-                found++;
-            }
-        }
-        require(found == 1, "expected exactly one Queued event");
     }
 
     function _queueEscape(address target, bytes32 codehash) internal returns (bytes32 id) {
@@ -59,10 +39,12 @@ abstract contract TimelockTestBase is FirewallTestBase {
             _execSigned(
                 address(guard),
                 0,
-                abi.encodeCall(ISafeFirewallGuard.queueGuardianChange, (newGuardian)),
+                abi.encodeCall(
+                    ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(newGuardian))
+                ),
                 Enum.Operation.Call
             ),
-            "queueGuardianChange failed"
+            "queue(GUARDIAN_CHANGE) failed"
         );
         id = _queuedId(vm.getRecordedLogs());
     }

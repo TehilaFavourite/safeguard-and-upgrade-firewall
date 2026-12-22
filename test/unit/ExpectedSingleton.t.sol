@@ -24,6 +24,8 @@ abstract contract ExpectedSingletonTest is FirewallTestBase {
     ///      working after the swap and only the identity check can tell.
     function setUp() public virtual override {
         super.setUp();
+        // Phase 6 (I1.11 flip): allowlisted before the swap, since every signed tx reverts after it.
+        _allowRecipient(_eoa("recipient"));
         otherSingleton = address(new Safe());
         vm.store(address(safe), SINGLETON_SLOT, bytes32(uint256(uint160(otherSingleton))));
     }

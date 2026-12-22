@@ -39,7 +39,7 @@ Phase 4 findings, all triaged.
 
 | # | Detector | Location | Status | Reason |
 |---|---|---|---|---|
-| 13-16 | `timestamp` | `queueEscape`, `markExpired`, `_requireExecutable`, `_isLive` | Accepted | The timelock is defined in wall-clock time (ADR 0011). The delays are 48h, 72h and 14 days. A proposer can shift `block.timestamp` by seconds at most, which is negligible at that scale. The boundaries (`eta`, `expiresAt`) are tested at ±1 s. |
+| 13-16 | `timestamp` | `queueEscape`, `markExpired`, `_requireExecutable`, `_isLive` | Accepted | The timelock is defined in wall-clock time (ADR 0011). The delays are 48h, 72h and 14 days. A proposer can shift `block.timestamp` by seconds at most, which is negligible at that scale. The boundaries (`eta`, `expiresAt`) are tested at ±1 s. Phase 6: Slither no longer reports `queueEscape`; its `_isLive` check is unchanged and is reported at `_isLive` itself. Entry pruned. |
 | 17 | `dead-code` | `SafeFirewallGuard._advanceKeyEpoch` | Accepted | The Phase 7 and 8 power-reducing changes call it (ADR 0023, D6). Until then only the test harness reaches it. It is `internal`, so it has no external entry point. |
 | 18 | `low-level-calls` | `SafeFirewallGuard._staticWord` | Accepted | The I4.20 binding reads (ADR 0023): `staticcall` only, with success, length and decode checked explicitly, and every failure reported as `EscapeTargetNotBound`. A high-level call would revert with the target's own data and couldn't be checked against length. `check-guard-opcodes.sh` confirms there are 0 CALL, DELEGATECALL or CALLCODE. |
 | 19-22 | `naming-convention` | `ISafeFirewallGuard.ESCAPE_DELAY()`, `CONFIG_DELAY()`, `GUARDIAN_DELAY()`, `EXPIRY_WINDOW()` | Accepted | Getters for the constants, named to match (as #5-8). |
@@ -51,7 +51,7 @@ The Phase 4 results are unchanged except for two changes: one finding is new and
 | # | Detector | Location | Status | Reason |
 |---|---|---|---|---|
 | 17 | `dead-code` | `SafeFirewallGuard._advanceKeyEpoch` | **Resolved** | Production code now calls it: a successful `disableModule(m)` advances the module key epoch (ADR 0024 5.7, 5.8). The accepted entry is pruned. |
-| 23 | `timestamp` | `queueSelfCall` | Accepted | Same as #13-16: `_isLive(pending)` in the duplicate check (`SelfCallAlreadyPending`) compares against wall-clock `eta`/`expiresAt` over a 72 h delay. Covered by `test_QueueSelfCall_OnePendingPerCalldata` and `test_QueueSelfCall_AgainAfterExpiryGetsNewId` (boundary at `expiresAt` ±1 s). |
+| 23 | `timestamp` | `queue` (was `queueSelfCall`; renamed by ADR 0026 S.Q1) | **Pruned (Phase 6)** | Same as #13-16: `_isLive(pending)` in the EXACT_CALL duplicate check (`CallAlreadyPending`) compares against wall-clock `eta`/`expiresAt` over a 72 h delay. Covered by `test_QueueSelfCall_OnePendingPerCalldata` and `test_QueueSelfCall_AgainAfterExpiryGetsNewId` (boundary at `expiresAt` ±1 s). Phase 6: Slither no longer reports `queue` (the keys now come from `ItemKeys`); the duplicate check still calls `_isLive`, which stays accepted as #13-16. Entry pruned. |
 
 ## Factory size change (2026-12-22, Slither 0.11.6)
 

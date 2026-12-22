@@ -13,13 +13,11 @@ import {FeatureForkSafe} from "../base/ForkSafe.t.sol";
 /// @notice I4.14-I4.17 and D5: the cancel-only guardian (ADR 0008, ADR 0023).
 abstract contract GuardianTest is TimelockTestBase {
     function _configItem() internal returns (bytes32) {
-        return guard.exposedQueue(ISafeFirewallGuard.ItemKind.CONFIG, keccak256("cap:token"), hex"01");
+        return guard.exposedQueue(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, keccak256("cap:token"), hex"01");
     }
 
     function _executeGuardianChange(bytes32 id) internal returns (bool) {
-        return _execSigned(
-            address(guard), 0, abi.encodeCall(ISafeFirewallGuard.executeGuardianChange, (id)), Enum.Operation.Call
-        );
+        return _execSigned(address(guard), 0, abi.encodeCall(ISafeFirewallGuard.execute, (id)), Enum.Operation.Call);
     }
 
     // ---------------------------------------------------------------- D5 construction
@@ -49,28 +47,29 @@ abstract contract GuardianTest is TimelockTestBase {
     function test_Guardian_CancelsConfigItem() public {
         bytes32 id = _configItem();
         vm.expectEmit(true, true, true, false, address(guard));
-        emit ISafeFirewallGuard.Cancelled(id, ISafeFirewallGuard.ItemKind.CONFIG, guardianAddr);
+        emit ISafeFirewallGuard.Cancelled(id, ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, guardianAddr);
         vm.prank(guardianAddr);
-        guard.guardianCancel(id);
+        guard.cancel(id);
         assertEq(uint8(_status(id)), uint8(ISafeFirewallGuard.ItemStatus.CANCELLED));
     }
 
     function testFuzz_Guardian_NonGuardianCannotCancel(address caller) public {
-        vm.assume(caller != guardianAddr);
+        // The Safe is the other authorised caller of the merged `cancel` (ADR 0026, S.Q1).
+        vm.assume(caller != guardianAddr && caller != address(safe));
         bytes32 id = _configItem();
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotGuardian.selector, caller));
         vm.prank(caller);
-        guard.guardianCancel(id);
+        guard.cancel(id);
     }
 
     function test_Guardian_CannotQueueOrExecute() public {
         vm.startPrank(guardianAddr);
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotSafe.selector, guardianAddr));
-        guard.queueGuardianChange(_eoa("x"));
+        guard.queue(ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(_eoa("x")));
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotSafe.selector, guardianAddr));
         guard.queueEscape(address(0), bytes32(0));
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotSafe.selector, guardianAddr));
-        guard.executeGuardianChange(bytes32(0));
+        guard.execute(bytes32(0));
         vm.stopPrank();
     }
 
@@ -84,7 +83,7 @@ abstract contract GuardianTest is TimelockTestBase {
             )
         );
         vm.prank(guardianAddr);
-        guard.guardianCancel(id);
+        guard.cancel(id);
     }
 
     function test_Guardian_CannotCancelGuardianChange() public {
@@ -95,7 +94,7 @@ abstract contract GuardianTest is TimelockTestBase {
             )
         );
         vm.prank(guardianAddr);
-        guard.guardianCancel(id);
+        guard.cancel(id);
     }
 
     // ---------------------------------------------------------------- I4.16 signers cancel everything
@@ -118,7 +117,9 @@ abstract contract GuardianTest is TimelockTestBase {
         _execSignedExpectRevert(
             address(guard),
             0,
-            abi.encodeCall(ISafeFirewallGuard.queueGuardianChange, (address(0))),
+            abi.encodeCall(
+                ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(address(0)))
+            ),
             Enum.Operation.Call,
             abi.encodeWithSelector(ISafeFirewallGuard.InvalidGuardian.selector, address(0))
         );
@@ -128,7 +129,9 @@ abstract contract GuardianTest is TimelockTestBase {
         _execSignedExpectRevert(
             address(guard),
             0,
-            abi.encodeCall(ISafeFirewallGuard.queueGuardianChange, (address(guard))),
+            abi.encodeCall(
+                ISafeFirewallGuard.queue, (ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE, abi.encode(address(guard)))
+            ),
             Enum.Operation.Call,
             abi.encodeWithSelector(ISafeFirewallGuard.InvalidGuardian.selector, address(guard))
         );
@@ -149,10 +152,10 @@ abstract contract GuardianTest is TimelockTestBase {
 
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotGuardian.selector, guardianAddr));
         vm.prank(guardianAddr);
-        guard.guardianCancel(config);
+        guard.cancel(config);
 
         vm.prank(newGuardian);
-        guard.guardianCancel(config);
+        guard.cancel(config);
         assertEq(uint8(_status(config)), uint8(ISafeFirewallGuard.ItemStatus.CANCELLED));
     }
 
@@ -163,22 +166,21 @@ abstract contract GuardianTest is TimelockTestBase {
         vm.warp(block.timestamp + GUARDIAN_DELAY);
         vm.expectRevert(abi.encodeWithSelector(ISafeFirewallGuard.NotSafe.selector, caller));
         vm.prank(caller);
-        guard.executeGuardianChange(id);
+        guard.execute(id);
     }
 
+    /// @dev `execute` rejects a kind it doesn't apply. An escape is used, because config kinds
+    ///      became executable in Phase 6 (ADR 0025 amendment).
     function test_GuardianChange_WrongKindRejected() public {
-        bytes32 id = _configItem();
-        vm.warp(block.timestamp + CONFIG_DELAY);
+        bytes32 id = _queueEscape(address(0), bytes32(0));
+        vm.warp(block.timestamp + ESCAPE_DELAY);
         _execSignedExpectRevert(
             address(guard),
             0,
-            abi.encodeCall(ISafeFirewallGuard.executeGuardianChange, (id)),
+            abi.encodeCall(ISafeFirewallGuard.execute, (id)),
             Enum.Operation.Call,
             abi.encodeWithSelector(
-                ISafeFirewallGuard.WrongItemKind.selector,
-                id,
-                ISafeFirewallGuard.ItemKind.GUARDIAN_CHANGE,
-                ISafeFirewallGuard.ItemKind.CONFIG
+                ISafeFirewallGuard.KindNotExecutable.selector, id, ISafeFirewallGuard.ItemKind.ESCAPE
             )
         );
     }

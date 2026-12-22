@@ -38,7 +38,7 @@ abstract contract EscapePathTest is TimelockTestBase {
         assertEq(uint8(item.kind), uint8(ISafeFirewallGuard.ItemKind.ESCAPE));
         // forge-lint: disable-next-line(unsafe-typecast)
         assertEq(item.eta, uint64(block.timestamp + ESCAPE_DELAY)); // timestamps fit in uint64
-        assertEq(guard.pendingEscape(address(next)), id);
+        assertEq(guard.exposedPendingEscape(address(next)), id);
     }
 
     function test_Escape_ReplacementSucceedsAfterDelay() public {
@@ -107,7 +107,7 @@ abstract contract EscapePathTest is TimelockTestBase {
         bytes32 id = _queueNext();
         vm.warp(guard.getItem(id).expiresAt);
         guard.markExpired(id);
-        assertEq(guard.pendingEscape(address(next)), bytes32(0));
+        assertEq(guard.exposedPendingEscape(address(next)), bytes32(0));
         _execSignedExpectRevert(
             address(safe),
             0,
@@ -118,7 +118,7 @@ abstract contract EscapePathTest is TimelockTestBase {
             )
         );
         bytes32 again = _queueNext();
-        assertEq(guard.pendingEscape(address(next)), again);
+        assertEq(guard.exposedPendingEscape(address(next)), again);
     }
 
     /// @dev Removal binds no code: the only accepted codehash for target 0 is 0.
@@ -134,7 +134,7 @@ abstract contract EscapePathTest is TimelockTestBase {
     }
 
     function test_CancelEscape_WrongKindRejected() public {
-        bytes32 id = guard.exposedQueue(ISafeFirewallGuard.ItemKind.CONFIG, keccak256("cap:token"), hex"01");
+        bytes32 id = guard.exposedQueue(ISafeFirewallGuard.ItemKind.ALLOW_ENTRY, keccak256("cap:token"), hex"01");
         _execSignedExpectRevert(
             address(guard),
             0,
@@ -144,7 +144,7 @@ abstract contract EscapePathTest is TimelockTestBase {
                 ISafeFirewallGuard.WrongItemKind.selector,
                 id,
                 ISafeFirewallGuard.ItemKind.ESCAPE,
-                ISafeFirewallGuard.ItemKind.CONFIG
+                ISafeFirewallGuard.ItemKind.ALLOW_ENTRY
             )
         );
     }
@@ -301,7 +301,7 @@ abstract contract EscapePathTest is TimelockTestBase {
         assertFalse(_execTx(t), "inner setGuard should have failed");
         assertEq(_readSlotAddress(GUARD_STORAGE_SLOT), address(guard), "setGuard should have failed");
         assertEq(uint8(_status(id)), uint8(ISafeFirewallGuard.ItemStatus.QUEUED), "item burned by a failed execution");
-        assertEq(guard.pendingEscape(address(x)), id);
+        assertEq(guard.exposedPendingEscape(address(x)), id);
 
         x.setRefuseSafe(false);
         assertTrue(_execSigned(address(safe), 0, _setGuardData(address(x)), Enum.Operation.Call), "retry");
@@ -361,7 +361,7 @@ abstract contract EscapePathTest is TimelockTestBase {
         assertTrue(
             _execSigned(address(guard), 0, abi.encodeCall(ISafeFirewallGuard.cancelEscape, (id)), Enum.Operation.Call)
         );
-        assertEq(guard.pendingEscape(address(next)), bytes32(0));
+        assertEq(guard.exposedPendingEscape(address(next)), bytes32(0));
     }
 
     function test_Escape_CancelRequiresCancelEscape() public {
