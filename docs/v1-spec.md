@@ -64,13 +64,21 @@ above that) (ADR 0005).
    - **every self-call inside a batch is rejected.** An entry with `to == 0` is normalized to
      `SAFE` and counts as a self-call (I5.7);
    - **on the module path every call to `SAFE` is rejected**, before any item lookup (ADR 0024 5.13).
-5. **Allowlist** (ADR 0017, 0018):
+5. **Allowlist** (ADR 0017, 0018, 0025):
    - selector entries are (target, selector, allowValue), deny by default, and apply only when
      calldata is at least 4 bytes;
    - empty-calldata value transfers use `valueRecipient[target]`;
    - calldata of 1–3 bytes is rejected;
    - `value > 0` requires `allowValue`;
-   - entries constrain free parameters such as the recipient;
+   - entries constrain free parameters such as the recipient: at most 4 constraints, each
+     (word index, required 32-byte value), compared as raw head words; calldata shorter than
+     `4 + 32*(max index + 1)` is rejected; a parameter inside dynamic data can't be constrained,
+     so such a selector is not allowlisted (ADR 0025);
+   - adding or changing an entry is a timelocked whole-entry replacement (`CONFIG`, 48h);
+     `removeEntry` and `removeValueRecipient` are immediate and advance their key's epoch;
+   - `SAFE`, `GUARD`, `address(0)`, `MULTISEND_CALL_ONLY` and `PERMIT2` are never targets or value
+     recipients, rejected at queue time (ADR 0025);
+   - policy reads calldata through a `CallView` (ADR 0020 amendment): batch entries are not copied;
    - **`to == GUARD`** is rejected unless the selector is a guard config or escape function. Hook
      selectors are always rejected, and `GUARD` is never an allowlisted target (ADR 0018).
 6. **Upgrade-class calls** (upgrades, beacon upgrades, admin transfers, role grants) are allowed
@@ -150,7 +158,7 @@ above that) (ADR 0005).
   script verifies their `extcodehash` against mainnet (ADR 0013).
 
 ## Install (one atomic `MultiSendCallOnly` batch; migration is a separate transaction before it)
-0. `GuardFactory.deploy(config)`, as a CALL from the Safe. The factory is permissionless and
+0. `GuardFactory.deploy(config, initCode)`, as a CALL from the Safe (`initCode` checked against `GUARD_INITCODE_HASH`). The factory is permissionless and
    idempotent: an existing deployment at the predicted address is returned, not re-deployed. All
    config is in constructor arguments, and the address is predicted from
    (safe, version, constructor args) (ADR 0007).
@@ -175,18 +183,21 @@ Guard + factory, install checker, alert bot, Bybit fork demo, runbook.
 
 ## Open v1 items (decide before writing tests)
 
-Open 2026-12-22 (Phase 5):
-- **5.Q6** Whether the failure rule (ADR 0024 5.9) applies to escape items. R1 takes no snapshot
-  and skips the comparison (ADR 0014, I4.9), so applying it would change ADR 0014.
+Open 2026-12-22 (GuardPolicy split, ADR 0026):
+- **P.Q1** Which pure groups move to `GuardPolicy` now: MultiSend decoding, self-call
+  classification, the `disableModule` exact-removal rebuild (measured in ADR 0026).
+- **P.Q2** Where the `GuardPolicy` address comes from (a config field, deployed by the guard, or
+  deployed by the factory).
 
-Open 2026-12-22 (Phase 6):
-- **6.Q1** The shape of the parameter constraints in an allowlist entry (pipeline step 5, "entries
-  constrain free parameters").
-- **6.Q2** How a batch entry's full calldata reaches `_checkCall`. Today the seam gets only the
-  first 4 bytes.
-- **6.Q3** Whether a change to an existing entry that narrows it is immediate (P1) or a timelocked
-  replace, and the key epoch of allowlist items (ADR 0023 D6).
-- **6.Q4** Which targets can never be allowlisted or be value recipients, beyond `SAFE` and `GUARD`.
+Resolved 2026-12-22 (5.Q6, ADR 0024 5.9): the failure rule applies to every path that records a
+snapshot; the escape and cancellation fast paths are exempt by design (ADR 0014, I4.9); a reverted
+inner call is rolled back by the EVM.
+
+Resolved 2026-12-22 (Phase 6 design, ADR 0025 and the ADR 0020 amendment): 6.Q1 constraints are at
+most 4 raw head-word equalities, with short calldata rejected; 6.Q2 `_checkCall` takes a `CallView`
+read through one bounds-checked helper; 6.Q3 only `removeEntry` and `removeValueRecipient` are
+immediate, each advancing its key's epoch; 6.Q4 `SAFE`, `GUARD`, `address(0)`,
+`MULTISEND_CALL_ONLY` and `PERMIT2` are never targets or value recipients.
 
 Resolved 2026-12-22 (Phase 5 implementation questions, ADR 0024 5.8-5.13): the epoch advances in the
 post-hook on success only; failed executions get the full comparison (self-call items and

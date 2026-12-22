@@ -126,9 +126,9 @@ removed while it is still enabled.
 **Decision, a rule for every item class:** when `success == false`, every protected field must be
 unchanged (the full comparison). Field masks (5.2) and exact after-values (`disableModule`) apply
 only when `success == true`. Nothing ran, so nothing may have changed.
-- Applies to timelocked self-call items and to `disableModule`.
-- **Escape items: open (5.Q6).** R1 takes no snapshot and skips the comparison by design (ADR 0014,
-  I4.9), so applying this rule to escape items would change ADR 0014.
+- **Scope (owner, 2026-12-22, was 5.Q6):** applies to every path that records a snapshot; the
+  escape and cancellation fast paths are exempt by design (ADR 0014, I4.9); a reverted inner call
+  is rolled back by the EVM.
 
 ### 5.10 `disableModule` calldata is canonical (owner, 2026-12-22, was 5.Q3)
 

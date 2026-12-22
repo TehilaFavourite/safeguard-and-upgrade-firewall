@@ -3,7 +3,7 @@
 Resume from this file. Sources of truth: `docs/engineering-principles.md`, `docs/build-plan.md`,
 `docs/v1-spec.md`, `docs/test-plan.md`, `docs/threat-model.md`, `docs/adr/`.
 
-Last updated: 2026-12-22 (Phase 5 implemented, all gates green).
+Last updated: 2026-12-22 (factory size change done; GuardPolicy split measured, awaiting approval).
 
 ## Phase status
 
@@ -14,8 +14,10 @@ Last updated: 2026-12-22 (Phase 5 implemented, all gates green).
 | 2. Bybit stopper | Done |
 | 3. MultiSend decoder | Done |
 | 4. Timelock and config | Done (`fc1bcea`) |
-| 5. Self-call policy | **Implemented, all gates green, ready to commit.** I5.1-I5.17 (ADR 0024 5.1-5.13). One item open: 5.Q6 (it doesn't block the Phase 5 commits, because the escape path is unchanged) |
-| 6. Allowlist | **Started: questions 6.Q1-6.Q4 open.** Invariants are not drafted yet; they depend on the answers |
+| 5. Self-call policy | Done (`c9a812d`). 5.Q6 resolved (ADR 0024 5.9) |
+| Factory size change | **Done, gates green, ready to commit** (`docs/factory-size-plan.md`) |
+| GuardPolicy split (ADR 0026) | **Measured on a scratch prototype; waiting on P.Q1-P.Q2.** No `src/` changes |
+| 6. Allowlist | Decisions recorded (ADR 0025, the ADR 0020 `CallView` amendment). Invariants not drafted yet; code waits on the split |
 | 7-13 | Not started |
 
 ## Toolchain
@@ -25,40 +27,33 @@ Last updated: 2026-12-22 (Phase 5 implemented, all gates green).
   `halmos --contract ERC165Halmos`, then `forge build --force` to restore `out/`.
 - Fork RPC: the `mainnet` alias in `foundry.toml`, read from `.env` (`ETH_RPC_URL`). Never print it.
 
-## Last green gates (forge 1.8.5, `16042f2` plus the uncommitted Phase 5 work, 2026-12-22)
+## Last green gates (forge 1.8.5, `2b1024b` plus the uncommitted factory change, 2026-12-22)
 
 | Gate | Result |
 |---|---|
-| Unit variant, `forge test -j 1 --no-match-contract 'ForkTest\|ForkInfra'` | 307/307, 0 skipped |
-| Fork variant, `forge test -j 1 --match-contract 'ForkTest\|ForkInfra'` | 269/269, 0 skipped |
+| Unit variant, `forge test -j 1 --no-match-contract 'ForkTest\|ForkInfra'` | 314/314, 0 skipped |
+| Fork variant, `forge test -j 1 --match-contract 'ForkTest\|ForkInfra'` | 276/276, 0 skipped |
 | Coverage (`script/check-coverage-complete.sh`) | 100% lines, statements, branches and functions; completeness ok |
 | fmt, build | ok |
-| Sizes | guard runtime 16,801 B (max 22,000), init 17,958 B; factory runtime 19,293 B (max 24,576), **headroom 5,283 B** (stop if below 4 KB) |
-| Opcode, seam gates | ok (0 CALL/DELEGATECALL/CALLCODE, 6 STATICCALL) |
-| Gas snapshot (`script/gas-snapshot.sh --diff`) | regenerated for Phase 5; the diff now shows 0 change |
-| Slither (`script/check-slither.sh`) | 21 findings, all triaged (#23 new, #17 resolved; `docs/slither-triage.md`, Phase 5) |
-| Halmos ERC-165 | PASS, `paths: 2, bounds: []` (not re-run: no ERC-165 change) |
-| Stripped bytecode hashes (`script/bytecode-hashes.sh`) | re-baselined in ADR 0022 for Phase 5 (logic changed on purpose) |
+| Sizes | guard runtime 16,801 B (max **24,000**), init 17,958 B; factory runtime **1,820 B** (max 24,576), init 19,891 B (max 49,152) |
+| Opcode, seam gates | ok |
+| Gas snapshot | regenerated (factory deploy tests +276k gas: the init code is now calldata) |
+| Slither | 26 findings, all triaged (#24-28 new; #9 re-keyed) |
+| Stripped bytecode hashes | re-baselined in ADR 0022 (factory change; the guard's hashes are unchanged) |
 
 ## Open items
 
-- **5.Q6** (`docs/v1-spec.md`, Open v1 items; ADR 0024 5.9): whether the success == false full
-  comparison applies to escape items. It conflicts with ADR 0014 and I4.9, so escape is unchanged.
-- **6.Q1** Shape of the parameter constraints (A2).
-- **6.Q2** How a batch entry's full calldata reaches `_checkCall`. Phase 5 passes only the first 4
-  bytes (`_entryPrefix`, `src/SafeFirewallGuard.sol`), which is enough for the self-call and
-  delegatecall rules but not for parameter constraints.
-- **6.Q3** Changing an existing entry (allowValue, constraints): timelocked add, or immediate when
-  narrowing; the epoch key of allowlist items (ADR 0023 D6).
-- **6.Q4** Targets that can never be allowlisted or be value recipients.
+- **P.Q1** Which pure groups move to `GuardPolicy` now (ADR 0026, measured).
+- **P.Q2** Where the `GuardPolicy` address comes from.
 
 ## Next step
 
-1. The owner runs the Phase 5 commits.
-2. The owner answers 5.Q6 and 6.Q1-6.Q4. Record the answers in ADR 0024 / a new Phase 6 ADR
-   (or ADR 0017 amendments) and `v1-spec.md`.
-3. Draft the Phase 6 invariants from test-plan rows A1-A6 plus the answers, and get them approved.
-4. Write the tests and red-check them, then implement.
+1. The owner commits the factory change and the docs.
+2. The owner answers P.Q1-P.Q2. Record them in ADR 0026 and `v1-spec.md`.
+3. Implement the split: tests first, including GuardPolicy's opcode gate and "escape and
+   cancellation work when GuardPolicy always reverts".
+4. Then Phase 6: draft the invariants (A1-A6 plus ADR 0025 and the `CallView` helper), get them
+   approved, write the tests, red-check, implement.
 
 ## Working mode (owner, 2026-12-22)
 
