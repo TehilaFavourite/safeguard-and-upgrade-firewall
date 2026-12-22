@@ -161,3 +161,142 @@ revert, emit, state-variable or function node, or to the generated Yul function.
 | 445 + 582 | 6.7% | View functions; constants and immutables (inlined) and public getters |
 | 699 | 4.6% | Other generated helpers (checks, conversions, panics) |
 | **15,331** | | Runtime without metadata |
+
+## S.Q1: consolidate the external surface (owner, 2026-12-22, option A with one exception)
+
+- **`queueEscape` and `cancelEscape` stay separate functions.** R1 recognises them by exact
+  selector and calldata length and must not parse payloads (ADR 0014).
+- Every other config, queue, execute and cancel path is consolidated into one
+  **`queue(ItemKind kind, bytes payload)`** and one **`execute(bytes32 id)`**. There is also one
+  **`cancel(bytes32 id)`** for signers and guardian, if the prototype shows it saves bytes.
+  - Payload decoding is pure, so it runs in GuardPolicy.
+  - Payloads must be canonical, with the same reasoning as ADR 0003 and I5.16. A non-canonical
+    payload reverts with an error that carries the kind and the payload length.
+- **Per-kind views are replaced** by the one `getItem(id)`, which returns the item struct.
+  `pendingEscape(target)` and `pendingSelfCall(dataHash)` go. Tests read the pending maps through
+  the test harness, so no assertion loses strength.
+- **Events stay typed**, with `kind` in `Queued`, `Executed`, `Cancelled` and `Expired`.
+- **Every error keeps carrying its diagnostic data.**
+- Process: prototype on a scratch copy, measure, and re-project. If the end-of-Phase-8 projection
+  is under 22,000 B, implement it and continue. If not, stop. The next option, a second contract
+  for config storage, is the owner's decision.
+
+## G.Q1-G.Q5: exact-call items (owner, 2026-12-22)
+
+- **G.Q1 (A):** key = `keccak256(abi.encode(target, operation, data))`. DelegateCall is allowed
+  only for the migration class (`migrateSingleton()`), with the ADR 0015 bindings in the payload
+  (ADR 0015 amended).
+- **G.Q2 (A):** the upgrade class comes from the proxy registry plus a fixed selector table, never
+  from an allowlist flag. Table selectors on unregistered targets are rejected even if allowlisted
+  (fail closed) (ADR 0006 amended).
+- **G.Q3 (A):** every upgrade authority (ProxyAdmin, beacon, AccessControl contract) is registered
+  with the longest exit window it controls. Every `grantRole` on a registered authority is
+  upgrade-class (ADR 0006 amended).
+- **G.Q4 (B):** at execute, `now >= max(eta, queuedAt + currentDelay)`, and the target must still
+  be registered, so deregistering a target kills its pending upgrades (ADR 0011 amended).
+- **G.Q5 (B):** one generic ABI and one hash convention. Changes to the Phase 5 tests must be
+  mechanical (renames, the new hash convention), and no assertion may be weakened. Every assertion
+  whose meaning changed is listed in `docs/test-plan.md`. I5.1-I5.17 must hold (ADR 0024
+  amended).
+
+## S.Q1 prototype measurements (2026-12-22)
+
+These were measured on scratch copies, not in the repo, at solc 0.8.28, 200 runs and forge 1.8.5.
+Sizes are guard runtime bytes.
+
+| Variant | Guard | GuardPolicy | Delta |
+|---|---|---|---|
+| HEAD `1001824` | 15,385 | 4,643 | |
+| Consolidated `queue`/`execute`/`cancel`, exact-call items (Phase 5 scope) | 15,589 | 5,578 | +204 |
+| HEAD + allowlist kind as separate `queueEntry`/`executeEntry` (B) | 17,064 | 4,643 | +1,679 per kind |
+| Consolidated + allowlist kind, struct returned from the policy (A) | 17,002 | 6,707 | +1,413 per kind |
+| Consolidated + generic config path: the policy returns `(bytes32 key, bytes32[5] words)` and the guard stores the words (C) | 16,425 | 7,155 | +836 first kind |
+| C + a second config kind (value recipient) | 16,493 | 7,378 | +68 per further kind |
+| C2 + step-5 enforcement (`_checkAllowed`: lookup, value bit, constraints) + generic `remove(kind, payload)` | 17,824 | 7,378 | +1,331 |
+
+In A, about 380 B is generated code that decodes the returned struct (`Constraint[4]`) and 191 B
+is the storage copy. Variant C removes both. Packed words, generic storage and a generic
+`remove` are prototype choices for measurement only; none of them is decided.
+
+### End-of-Phase-8 projection (consolidated, variant C)
+
+| Phase | Basis | Guard after |
+|---|---|---|
+| 5 consolidated | measured | 15,589 |
+| 6 | measured prototype 17,824, plus an estimated 150-550 for what it lacks (`remove` in the closed list, the bounds-checked CallView for batch entries, pending-entry cleanup) | 17,975-18,375 |
+| 7 | estimate: caps kind on the generic path (~70), `lowerCaps` (~250), bucket accounting (~700), ERC-20 classification call and return decoding (~250), transient outflow map (~300), outflow post-check (~800-1,200) | +2,200-3,000 |
+| 8 | estimate: registry kinds (~140), registry lookup and delay `max(7d, exit + 24h)` at queue (~250), upgrade-class recognition at check time (~400), execute-time `currentDelay`/registered/impl-codehash checks (~350), `queuedAt` in Item (~60), migration DelegateCall item and slot-0 acceptance (~400) | +1,600-2,300 |
+| **End of Phase 8** | | **21,775-23,675** |
+
+The earlier projection was 22.3-26.2 KB. The range now straddles the 22,000 B threshold. Under
+S.Q1's rule, the consolidation was not implemented and the choice went back to the owner (S.Q2 in
+`v1-spec.md`).
+
+## S.Q2: consolidated generic design, budget rule (owner, 2026-12-22)
+
+- **Decision (B, variant C):** implement the consolidation now. That means `queue(kind, payload)`,
+  `execute(id)` and `cancel(id)`, with `queueEscape` and `cancelEscape` kept separate (S.Q1).
+  Config kinds go through the generic path: GuardPolicy decodes and validates the payload and
+  returns `(bytes32 key, bytes32[5] words)`, and the guard stores the words. The path arrives with
+  the first config kind in Phase 6, so no untested plumbing lands before then.
+- **Reason (owner):** the 22,000 B continue threshold was a buffer, not the gate. The hard gate is
+  24,000 B, and the top of the projection (measured plus estimated) is 23,675 B.
+- **The continue threshold is replaced** by re-measuring at every phase against the 24,000 B gate.
+- **Budget rule:** at every phase boundary, report the measured guard size and a revised
+  projection. If the projection's top end is over 23,500 B, apply these levers in order and
+  re-measure after each:
+  1. move more pure computation into GuardPolicy (bucket arithmetic, ERC-20 amount decoding, the
+     upgrade-class table lookup);
+  2. trim view functions, keeping `getItem`;
+  3. if still over, stop. A second contract for config storage is the owner's decision.
+- **Minor choices approved:** `PayloadNotCanonical(kind, length)`; `KindNotQueueable`;
+  `KindNotExecutable`; the merged `cancel` checks the Safe before the guardian; the pending maps
+  are internal and the test harness reads them.
+
+## Budget check: consolidation boundary (2026-12-22)
+
+Measured at the boundary (forge 1.8.5, 200 runs): guard runtime 15,608 B, init 22,558 B;
+GuardPolicy 5,530 B; factory runtime 1,838 B, init 24,509 B. The guard's init code embeds
+GuardPolicy's runtime code (P.Q2), so the factory's init code grows with both contracts. At the
+end of Phase 8 that is about guard + policy + 3.4 KB, still well under 49,152 B.
+
+| Phase | Basis | Guard after (B) |
+|---|---|---|
+| Consolidation | measured | 15,608 |
+| 6 | measured prototype delta +2,235 (variant C), plus 150-550 estimated | 17,993-18,393 |
+| 7 | estimate (as in "S.Q1 prototype measurements") | +2,200-3,000 |
+| 8 | estimate | +1,600-2,300 |
+| **End of Phase 8** | | **21,793-23,693** |
+
+The top end is over 23,500 B, so **lever 1 is applied**. The following are binding implementation
+constraints for Phases 7 and 8. Each runs in GuardPolicy, and the guard keeps only storage access
+and one STATICCALL per use:
+- bucket arithmetic: refill, clamp and debit, computed from the stored state and `block.timestamp`
+  passed in;
+- ERC-20 amount and spender decoding;
+- the upgrade-class selector table and the delay `max(7d, exitWindow + 24h)`.
+
+Revised estimates with lever 1:
+- Phase 7: bucket accounting in the guard ~400 (was ~700).
+- Phase 8: upgrade-class recognition ~250 (was ~400).
+- Phase 7: +1,950-2,700.
+- Phase 8: +1,450-2,150.
+- **End of Phase 8: 21,393-23,243 B**, under 23,500 B. Lever 2 (trimming views) is not needed. The
+  savings are estimates; each phase boundary re-measures.
+
+## Budget check: Phase 6 boundary (2026-12-22)
+
+Measured (forge 1.8.5, 200 runs): guard runtime 17,800 B, init 26,915 B; GuardPolicy 7,660 B;
+factory runtime 1,838 B, init 28,866 B (20,286 B under 49,152 B). Phase 6 added +2,192 B to the
+guard, below the 17,993-18,393 B estimate, because the canonical payload decoding went to
+GuardPolicy (+2,130 B there).
+
+| Phase | Basis | Guard after (B) |
+|---|---|---|
+| 6 | measured | 17,800 |
+| 7 | estimate with lever 1 (unchanged) | +1,950-2,700 |
+| 8 | estimate with lever 1 (unchanged) | +1,450-2,150 |
+| **End of Phase 8** | | **21,200-22,650** |
+
+The top end is under 23,500 B. Lever 1 stays binding for Phases 7 and 8 as recorded above. Lever 2
+is not needed.

@@ -56,3 +56,11 @@ proxy's exit delay, for example from 31 days to 7. That defeats ADR 0006. Candid
 
 - the withdrawal period is fixed when the proxy is registered and can never be lowered;
 - or lowering it is delayed by the proxy's *current* upgrade delay.
+
+## Amendment (owner, 2026-12-22; ADR 0026 G.Q4): delay re-checked at execute
+
+A queued upgrade executes only if `now >= max(eta, queuedAt + currentDelay)`, where `currentDelay`
+is the target's delay at execute time, **and** the target is still registered. Raising a target's
+withdrawal period after an upgrade was queued therefore extends that upgrade's wait to the new
+exit window without a re-queue. Deregistering a target kills its pending upgrades. The item still
+expires 14 days after its ETA.

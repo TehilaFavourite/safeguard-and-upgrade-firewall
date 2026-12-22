@@ -65,3 +65,33 @@ At queue time, as both entry targets and value recipients, these are rejected: `
 - Each entry's storage holds its constraints as a fixed-size array of 4 (index, value) slots plus a
   count. The read cost is at most 4 word reads per call.
 - Tests: `docs/test-plan.md` Phase 6 (A1-A6 plus the rows these decisions add).
+
+## Amendment (owner, 2026-12-22, Phase 6): consolidated ABI, kinds, keys, A13-A14
+
+- **6.Q5 (A):** the two removals become one **`remove(kind, payload)`**. It accepts only kinds
+  marked removable (`ALLOW_ENTRY`, `VALUE_RECIPIENT`) and reverts `KindNotRemovable(kind)` for any
+  other. Escape items can never be removed through it; only `cancelEscape` cancels them. It is
+  signed path only, and it is on the closed list (ADR 0018 amendment).
+  - Payloads: `abi.encode(address target, bytes4 selector)` for an entry and
+    `abi.encode(address target)` for a value recipient, canonical as in ADR 0026 S.Q1.
+  - Removal deletes the entry and advances its key's epoch, which supersedes every pending item for
+    that key (§2).
+  - **Removing an entry that doesn't exist does not revert.** It still advances the epoch and
+    emits `KeyEpochAdvanced`, so the alert bot sees it and signers can kill a pending add with it.
+- **6.Q6 (A):** `ItemKind.CONFIG` at index 2 becomes **`ALLOW_ENTRY`**, and **`VALUE_RECIPIENT`**
+  is appended. Both use the 48h config delay. Later phases append their own kinds. Additions and
+  replacements are queued with `queue(kind, payload)` and applied by `execute(id)`:
+  - `ALLOW_ENTRY`: `abi.encode(address target, bytes4 selector, bool allowValue, (uint8 index,
+    bytes32 value)[] constraints)`, with at most 4 constraints;
+  - `VALUE_RECIPIENT`: `abi.encode(address target)`.
+  GuardPolicy checks the payload is canonical and the target isn't forbidden (§3), and returns
+  `(key, bytes32[5] words)`, which the guard stores (ADR 0026 S.Q2, variant C).
+- **6.Q7 (A):** keys are tagged by family for every family (ADR 0023 D6 amendment). In §2, "the key
+  of `(target, selector)`" is `keccak256(abi.encode(ALLOW_ENTRY, target, selector))`, and "the key
+  of `target`" is `keccak256(abi.encode(VALUE_RECIPIENT, target))`.
+- **A13 (owner):** no allowlist decision depends on the target's code, code size or code hash.
+  That covers EIP-7702: an allowlisted EOA that gains a delegation designator gets the same
+  decisions before and after.
+- **A14 (owner):** entries authorise only `Call`. A call matching an entry but using
+  `operation = DelegateCall` is rejected. DelegateCall stays limited to the pinned
+  `MULTISEND_CALL_ONLY` (ADR 0003) and, from Phase 8, the migration class.

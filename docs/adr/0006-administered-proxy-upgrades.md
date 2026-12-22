@@ -56,3 +56,17 @@ administered proxy is a third-party threat with higher severity.
    initializer calldata. All three are re-checked at execute.
 3. **The delay is at least the proxy's own withdrawal period.**
 4. **Admin transfers, beacon upgrades and role grants count as upgrades.**
+
+## Amendment (owner, 2026-12-22; ADR 0026 G.Q2, G.Q3)
+
+- **Where the upgrade class comes from.** This replaces "part of the allowlist entry, not
+  inferred". A **registry of upgrade authorities** plus a **fixed selector table** in GuardPolicy
+  decide it, never an allowlist flag. On a registered target, the table's selectors run only as
+  matured exact-call items (ADR 0026). **Table selectors on unregistered targets are rejected even
+  if allowlisted** (fail closed), so a missing registration can't make an upgrade immediate.
+- **Every upgrade authority is registered:** a proxy, a ProxyAdmin, a beacon or an AccessControl
+  contract. Each is registered with the longest exit window it controls, and the delay is looked
+  up by the call's target. **Every `grantRole` on a registered authority is upgrade-class.**
+- The queued call binds the implementation address and the initializer calldata (they are inside
+  the exact calldata). The implementation's `extcodehash` is bound in the payload and re-checked at
+  execute (resolved question 2, unchanged).

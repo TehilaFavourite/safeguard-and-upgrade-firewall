@@ -73,3 +73,34 @@ R1 now also depends on:
 - three STATICCALLs to `x` (I4.20).
 
 It still doesn't touch the batch decoder, the allowlist, the token bucket or the call classifier.
+
+## Amendment (owner, 2026-12-22; ADR 0026 S.Q1)
+
+D2 is unchanged in substance: non-escape items that the guard applies itself (guardian change, and
+config kinds from Phase 6) execute through the single `execute(id)`, signed path only. Exact-call
+items still execute as the Safe's own signed transaction (ADR 0024 5.1). `execute(id)` on any other
+kind reverts.
+
+## Amendment (owner, 2026-12-22; Phase 6, 6.Q7): keys are tagged by family
+
+D6 keys are derived as **`keccak256(abi.encode(family, fields...))`** for every key family, so keys
+of different families can never collide by construction. A `removeValueRecipient(x)` can never
+advance the epoch of anything other than that recipient.
+
+| Family | Fields | Used by |
+|---|---|---|
+| `ESCAPE` | none | escape items (never reduced) |
+| `GUARDIAN` | none | guardian-change items |
+| `MODULE` | module `m` | `enableModule(m)` items; advanced by a successful `disableModule(m)` (I5.17) |
+| `EXACT_CALL` | `target, operation, data` | every other exact-call item |
+| `ALLOW_ENTRY` | `target, selector` | allowlist entries (ADR 0025) |
+| `VALUE_RECIPIENT` | `target` | value recipients (ADR 0025) |
+
+- `family` is a `KeyFamily` enum, separate from `ItemKind`. `MODULE` is a key family but not an
+  item kind, so one enum for both would need a value that later kinds could reach.
+- Later phases append families, as they append kinds.
+- One library (`ItemKeys`) derives every key, and both the guard and GuardPolicy compile it in.
+  There is exactly one implementation of each formula.
+- The exact-call **call hash** `keccak256(abi.encode(target, operation, data))` is unchanged
+  (G.Q1). It indexes the one-pending-per-call map and appears in `CallNotQueued` and
+  `CallAlreadyPending`. It is a lookup, not an epoch key.

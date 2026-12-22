@@ -53,8 +53,10 @@ above that) (ADR 0005).
      path. On success it advances the key epoch for that module in the post-hook, superseding any
      pending `enableModule` of it (I5.17, ADR 0024 5.7, 5.8, 5.10);
    - `enableModule`, `setFallbackHandler`, `changeThreshold`, `addOwnerWithThreshold`,
-     `removeOwner` and `swapOwner` are allowed only as matured timelock items. The signers sign the
-     exact calldata, which is matched by `keccak256(data)`. Top-level only, consumed on success;
+     `removeOwner` and `swapOwner` are allowed only as matured exact-call items (ADR 0024, ADR 0026),
+     queued with `queue(EXACT_CALL, abi.encode(SAFE, Call, data))`. The signers sign the exact
+     calldata, which is matched by `keccak256(abi.encode(SAFE, Call, data))`. Top-level only,
+     consumed on success;
    - `setGuard` and `setModuleGuard` are allowed only through the escape path (ADR 0014):
      `setModuleGuard(x)` first, and `setGuard(x)` only once the module guard slot equals `x`.
      Otherwise they are rejected at the pre-check;
@@ -74,8 +76,15 @@ above that) (ADR 0005).
      (word index, required 32-byte value), compared as raw head words; calldata shorter than
      `4 + 32*(max index + 1)` is rejected; a parameter inside dynamic data can't be constrained,
      so such a selector is not allowlisted (ADR 0025);
-   - adding or changing an entry is a timelocked whole-entry replacement (`CONFIG`, 48h);
-     `removeEntry` and `removeValueRecipient` are immediate and advance their key's epoch;
+   - adding or changing an entry is a timelocked whole-entry replacement: `queue(ALLOW_ENTRY,
+     payload)` or `queue(VALUE_RECIPIENT, payload)`, 48h, then `execute(id)`;
+   - `remove(kind, payload)` is immediate for the removable kinds (`KindNotRemovable` otherwise; never
+     for escapes). It advances the key's epoch and emits `KeyEpochAdvanced`, even when nothing was
+     stored (ADR 0025 amendment);
+   - keys are `keccak256(abi.encode(family, fields...))` for every key family, so families never
+     collide (ADR 0023 D6 amendment);
+   - entries authorise only `Call` (A14). No decision depends on the target's code, so EIP-7702
+     delegation changes nothing (A13);
    - `SAFE`, `GUARD`, `address(0)`, `MULTISEND_CALL_ONLY` and `PERMIT2` are never targets or value
      recipients, rejected at queue time (ADR 0025);
    - policy reads calldata through a `CallView` (ADR 0020 amendment): batch entries are not copied;
@@ -103,7 +112,7 @@ above that) (ADR 0005).
 - **Authorized self-calls (ADR 0024):** when `success == true`, a matured timelocked item may change
   only its function's fields (field mask), and `disableModule` must produce exactly the pre-check
   module list minus that module. When `success == false`, every protected field must be unchanged
-  (5.9). Item keys: `keccak256(data)`, except `enableModule(m)`, keyed by module `m` (5.11).
+  (5.9). Item keys: `keccak256(abi.encode(target, operation, data))`, except `enableModule(m)`, keyed by module `m` (5.11; ADR 0026).
 - **R2 cancellation:** skips the comparison.
 - **Outflow:** if `success == true`, check the per-token totals (passed from the pre-check through
   transient storage) against the bucket level, then debit. Revert if a total exceeds the level
@@ -149,9 +158,10 @@ above that) (ADR 0005).
   - The post-check accepts a slot 0 change only to that singleton, and only while both guard slots
     point at this guard.
 - **Timelocked self-calls** (owners, threshold, `enableModule`, fallback handler) use the 72h
-  escape class (ADR 0016). They are queued with `queueSelfCall(data)`, which reverts unless the
-  selector is one of the six, the length is exact, and every address word is clean (I5.16,
-  ADR 0024). One pending item per exact calldata. `enableModule` requires `count + 1 <= 16` at
+  escape class (ADR 0016). They are queued with `queue(EXACT_CALL, abi.encode(SAFE, Call, data))`
+  (ADR 0026), which reverts unless the payload is canonical, the selector is one of the six, the
+  length is exact, and every address word is clean (I5.16, ADR 0024). One pending item per exact
+  call (`keccak256(abi.encode(target, operation, data))`). `enableModule` requires `count + 1 <= 16` at
   queue and at execute. Signers and the guardian can cancel. A stale `prev` pointer makes an item
   fail and stay unused; the signers queue a fresh one.
 - **Canonical addresses** (`MultiSendCallOnly`, `Permit2`) are constructor immutables. The deploy
@@ -183,20 +193,33 @@ Guard + factory, install checker, alert bot, Bybit fork demo, runbook.
 
 ## Open v1 items (decide before writing tests)
 
-Open 2026-12-22 (exact-call items, ADR 0026; conflicts with earlier ADRs):
-- **G.Q1** (ADR 0015) The key `keccak256(target, data)` doesn't bind the operation, but the
-  singleton migration is a DelegateCall item with extra bindings.
-- **G.Q2** (ADR 0006) Whether upgrade-class is a flag on the allowlist entry (ADR 0006) or comes
-  from the proxy registry plus a fixed selector table.
-- **G.Q3** (ADR 0011) Whose withdrawal period sets the delay when the affected proxy isn't the
-  target (ProxyAdmin, beacon, role grants).
-- **G.Q4** (ADR 0011, ADR 0023 D6) What happens to a pending upgrade when its target's withdrawal
-  period is raised.
-- **G.Q5** (ADR 0024) Whether "I5.1-I5.17 unchanged" allows the self-call ABI (hash convention,
-  function names, `ItemKind`) to change.
+Resolved 2026-12-22 (Phase 6, ADR 0025 amendment, ADR 0018, ADR 0023 D6): 6.Q5, one
+`remove(kind, payload)` for removable kinds only; 6.Q6, `ALLOW_ENTRY` replaces `CONFIG` at index 2
+and `VALUE_RECIPIENT` is appended; 6.Q7, family-tagged keys for every family; A1-A14 approved,
+including a removal of a missing entry that doesn't revert and still emits `KeyEpochAdvanced`.
 
-Open 2026-12-22 (size): **S.Q1** The projected end-of-Phase-8 guard runtime (about 22.3-26.2 KB
-after the split) is above the 22,000 B continue threshold; how to close the gap.
+**Open (Phase 7, 2026-12-22): 7.Q1-7.Q4, waiting on the owner.**
+- 7.Q1: which selectors are outflows and how each is counted (`transfer`, `transferFrom` and its
+  `from`, `decreaseAllowance`).
+- 7.Q2: how spenders are allowlisted, and whether approval selectors are handled by their own rule
+  instead of an ALLOW_ENTRY.
+- 7.Q3: the shape of the immediate multi-token lowering (ADR 0023 D3), and whether `remove` gets a
+  multi-key form.
+- 7.Q4: where revocations sit in the pipeline (before or after the allowlist lookup).
+No Phase 7 code is written until these are answered.
+
+Resolved 2026-12-22 (S.Q2, ADR 0026): consolidated generic design (variant C). Config payloads are
+decoded by GuardPolicy into `(bytes32 key, bytes32[5] words)`. The 22,000 B continue threshold is
+replaced by re-measuring at each phase against the 24,000 B gate, under the budget rule (top end
+over 23,500 B: move pure computation to the policy, then trim views, then stop).
+
+Resolved 2026-12-22 (ADR 0026): S.Q1, consolidate into `queue(kind, payload)`, `execute(id)` and
+(if smaller) one `cancel(id)`, with `queueEscape` and `cancelEscape` kept for R1; G.Q1, exact-call
+key `keccak256(abi.encode(target, operation, data))`, DelegateCall only for migration; G.Q2/G.Q3,
+upgrade class from the authority registry plus a fixed table, fail closed on unregistered targets,
+every `grantRole` on a registered authority upgrade-class; G.Q4, execute requires
+`now >= max(eta, queuedAt + currentDelay)` and a still-registered target; G.Q5, one generic ABI
+(ADR 0024 amendment table).
 
 Resolved 2026-12-22 (ADR 0026): P.Q1, all three pure groups move to `GuardPolicy`; P.Q2,
 `FirewallConfig.policy` names one shared, codehash-checked GuardPolicy per chain.

@@ -42,3 +42,10 @@ check alone is **not** sufficient: a hook called mid-execution does see an activ
 - The escape path (ADR 0014) uses guard selectors (`queueEscape`, `cancelEscape`). These are on
   the permitted list and are matched before the pipeline.
 - **Amended by ADR 0024 (2026-10-22):** `queueSelfCall(bytes)` joins the permitted list (Phase 5).
+- **Amended by ADR 0026 (2026-12-22):** the closed list becomes `queueEscape`, `cancelEscape`,
+  `queue`, `execute` and `cancel`. `queueSelfCall`, `queueGuardianChange` and
+  `executeGuardianChange` are folded into `queue`/`execute`, and later config kinds are added as
+  item kinds, not selectors.
+- **Amended (owner, 2026-12-22, Phase 6, 6.Q5):** `remove` joins the closed list, which becomes
+  `queueEscape`, `cancelEscape`, `queue`, `execute`, `cancel`, `remove`. It is signed path only,
+  like the others.

@@ -76,3 +76,12 @@ Candidates considered:
   out of scope on mainnet (ADR 0009).
 - **Behaviour of the new singleton:** a trust assumption, reviewed during the delay (see
   Consequences).
+
+## Amendment (owner, 2026-12-22; ADR 0026 G.Q1)
+
+The migration item is an **exact-call item** (ADR 0026), not a separate item kind. Its key is
+`keccak256(abi.encode(target, operation, data))` with `operation = DelegateCall`.
+- DelegateCall is allowed **only** for the migration class: `migrateSingleton()` on the bound
+  migration contract.
+- The ADR 0015 bindings (the migration contract's `extcodehash`, and the expected singleton and its
+  `extcodehash`) travel in the item payload and are re-checked as above.

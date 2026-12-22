@@ -196,3 +196,23 @@ Tests and the trace to the decisions above are in `docs/test-plan.md` (Phase 5).
 - The interim test `test_Delegatecall_InterimBatchInnerCallCaughtOnlyByPostCheck` flips to a
   pre-check rejection (I5.7).
 - The v1 spec's pipeline step 4, post-check and config sections are updated (`docs/v1-spec.md`).
+
+## Amendment (owner, 2026-12-22; ADR 0026 G.Q5, S.Q1): generic exact-call ABI
+
+Self-call items become the `target == SAFE` case of exact-call items. Behaviour and I5.1-I5.17 are
+unchanged. What changes:
+
+| Before (Phase 5) | After |
+|---|---|
+| `queueSelfCall(data)` | `queue(EXACT_CALL, abi.encode(SAFE, Call, data))` |
+| `ItemKind.SELF_CALL` | `ItemKind.EXACT_CALL` (same position) |
+| Key and pending hash `keccak256(data)` | `keccak256(abi.encode(target, operation, data))`; `enableModule(m)` is still keyed by module `m` (5.11) |
+| `SelfCallNotQueued(dataHash)` | `CallNotQueued(callHash)` |
+| `SelfCallAlreadyPending(dataHash, id)` | `CallAlreadyPending(callHash, id)` |
+| `SelfCallNotTimelocked(selector)` | `CallNotTimelocked(target, operation, selector)` |
+| `pendingSelfCall(dataHash)` view | removed (`getItem(id)` and events; tests read the map through the harness) |
+
+`SelfCallNotAllowed` and `SelfCallNotCanonical` are unchanged: they describe the Safe self-call rule
+and the Safe functions' encoding. Until Phase 8 adds the registry, only `target == SAFE` with
+`operation == Call` has a delay class. Any other exact call is rejected at queue time with
+`CallNotTimelocked`.
