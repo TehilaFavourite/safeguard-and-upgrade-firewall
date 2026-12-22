@@ -39,6 +39,13 @@ for `new`, so the factory reaches EIP-170's 24,576-byte runtime limit before the
 Owner's reasoning: size is the binding constraint, because the factory embeds the guard's init code
 under EIP-170. Gas per transaction is cents either way.
 
+*(Update, owner 2026-12-22.)* The factory no longer embeds the guard in its runtime
+(`docs/factory-size-plan.md`), so the guard itself is now the binding contract. Its size gate is
+**24,000 B** (576 B under EIP-170), up from 22,000 B. Runs = 200 stays. Measured at Phase 5 on the
+unit variant: runs 50 and 1 save only 145 B and 166 B and cost 2-3% more gas per transaction (signed
+ETH transfer 228,007 / 231,050 / 234,384 at 200 / 50 / 1), so lowering runs doesn't solve the
+guard's size. The structural answer is ADR 0026 (GuardPolicy split).
+
 ## Conditions, and their results (2026-10-15)
 
 1. **All Phase 1–3 tests re-run under the new setting:** unit **150/150**, fork **119/119**.
@@ -151,6 +158,19 @@ under EIP-170. Gas per transaction is cents either way.
   |---|---|---|---|
   | `SafeFirewallGuard` | `0xc854895add84595aab9edf894ca5e7f7e40f1adb261e94c2bc64d5500f7010a8` | `0x0877c045fe701d43ef965c333f7f69fb3a373bb2c035d67a15b062c6eda5f9cc` | 1 |
   | `GuardFactory` | `0x93c4e74080540b89d0baf99caffbb701e19df8ffa7b2cf7295ae30dcf54f0886` | `0x6a0e9410c397ab15e775b685cb2ab7cbbf1777c9f6ca95730007ea05d2a57a42` | 2 |
+  **Re-baseline (2026-12-22), factory size change.** Reason: `src/` logic changed on purpose:
+  `GuardFactory` now takes the init code from the caller and CREATE2s it
+  (`docs/factory-size-plan.md`). Base commit `2b1024b`. The guard's hashes are unchanged. The
+  factory's runtime now has 1 metadata blob, because it no longer embeds the guard:
+
+  | Contract | Init code (`bytecode`), stripped | Runtime (`deployedBytecode`), stripped | Blobs (init / runtime) |
+  |---|---|---|---|
+  | `SafeFirewallGuard` | `0xc854895add84595aab9edf894ca5e7f7e40f1adb261e94c2bc64d5500f7010a8` | `0x0877c045fe701d43ef965c333f7f69fb3a373bb2c035d67a15b062c6eda5f9cc` | 1 / 1 |
+  | `GuardFactory` | `0xd1e1bf86c24be8c2cf296d85d64520d4f25db5a2c70569f1baa9b0a8ac856148` | `0x1549a36273f34c07e5d451f40b0b7955f78650049ffba1ce6374de2cdd01c860` | 2 / 1 |
+
+  Deploy cost: +276,467 gas (`test_Factory_GuardBoundToSafe`, 3,522,155 → 3,798,622), the calldata
+  for the init code, as the plan predicted. It is paid once per Safe and once per replacement
+  guard.
 - **Evidence for a later upgrade to forge 1.9.0 (2026-12-22), not an upgrade.** Before 1.8.5 was
   reinstalled locally, the suite ran on forge 1.9.0 at `f86434b`: the fork variant passed 188/188
   with 0 skipped (`forge test -j 1 --match-contract 'ForkTest|ForkInfra'`), and the Halmos ERC-165

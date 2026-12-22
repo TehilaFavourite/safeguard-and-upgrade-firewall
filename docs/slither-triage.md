@@ -52,3 +52,15 @@ The Phase 4 results are unchanged except for two changes: one finding is new and
 |---|---|---|---|---|
 | 17 | `dead-code` | `SafeFirewallGuard._advanceKeyEpoch` | **Resolved** | Production code now calls it: a successful `disableModule(m)` advances the module key epoch (ADR 0024 5.7, 5.8). The accepted entry is pruned. |
 | 23 | `timestamp` | `queueSelfCall` | Accepted | Same as #13-16: `_isLive(pending)` in the duplicate check (`SelfCallAlreadyPending`) compares against wall-clock `eta`/`expiresAt` over a 72 h delay. Covered by `test_QueueSelfCall_OnePendingPerCalldata` and `test_QueueSelfCall_AgainAfterExpiryGetsNewId` (boundary at `expiresAt` ±1 s). |
+
+## Factory size change (2026-12-22, Slither 0.11.6)
+
+`docs/factory-size-plan.md` implemented. 26 findings, all triaged. #9 moved: `type(SafeFirewallGuard).creationCode`
+is now used in `GuardFactory`'s constructor, not in `_predict`, which no longer exists. The
+accepted entry was re-keyed to `GuardFactory.constructor` (same false positive).
+
+| # | Detector | Location | Status | Reason |
+|---|---|---|---|---|
+| 24 | `assembly` | `GuardFactory.deploy` | Accepted | The approved third assembly exception (ADR 0005; engineering principles): one `create2`, `memory-safe`, no `mstore`, after the hash and idempotence checks; a zero result reverts with `GuardDeployFailed`, tested. |
+| 25-26 | `encode-packed-collision` | `GuardFactory.deploy`, `predict`: `abi.encodePacked(initCode, abi.encode(config))` | Accepted | EIP-1014 defines the init code as creation code ++ constructor arguments, so packing is the required format. `initCode` is pinned by `GUARD_INITCODE_HASH` to exact bytes of a fixed length, so the boundary between the two parts can't move and two configs can't give the same bytes. |
+| 27-28 | `naming-convention` | `GuardFactory.GUARD_INITCODE_HASH`, `IGuardFactory.GUARD_INITCODE_HASH()` | Accepted | An immutable and its getter in UPPER_CASE, as #2-8. |

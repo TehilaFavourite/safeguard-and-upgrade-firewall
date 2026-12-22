@@ -15,7 +15,7 @@ Migrating after the guard is installed would therefore be blocked, so the order 
    (`SafeMigration.sol:45-46`), and `MultiSendCallOnly` reverts on inner delegatecalls
    (`MultiSendCallOnly.sol:57-58`).
 2. **Install as one atomic batch** (a single Safe transaction delegatecalling `MultiSendCallOnly`):
-   0. CALL `GuardFactory.deploy(config)`. The factory is permissionless and idempotent: if anyone
+   0. CALL `GuardFactory.deploy(config, initCode)` (`initCode` = the guard's creation code, checked against `GUARD_INITCODE_HASH`). The factory is permissionless and idempotent: if anyone
       has already deployed this exact guard, the call returns the existing address, so the batch
       does not revert. The guard lands at the address predicted from (safe, version, constructor
       args), which the later steps use (ADR 0007).

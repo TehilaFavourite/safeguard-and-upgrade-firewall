@@ -41,6 +41,10 @@ Owner's reasoning: limits the blast radius, removes `msg.sender`-keyed state, si
     The CREATE2 address therefore commits to the full config.
   - Salt = `keccak256(abi.encode(safe, VERSION))`. The address is predicted from
     (safe, version, constructor args), and a different config gives a different address.
+  - *(Note 2026-12-22.)* The signatures are now `deploy(config, initCode)` and
+    `predict(config, initCode)`: the caller supplies the guard's creation code and the factory
+    checks its hash first (`docs/factory-size-plan.md`). Salt, address commitment, permissionless
+    and idempotent rules are unchanged.
   - *(Amended 2026-10-14, owner.)* **`GuardFactory.deploy(config)` is permissionless and
     idempotent.** If code already exists at the predicted address, it returns that address and
     emits nothing; it does not revert.

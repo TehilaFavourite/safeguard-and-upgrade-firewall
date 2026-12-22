@@ -7,7 +7,7 @@
 #
 # A blob is removed only if it matches solc's metadata layout exactly (53 bytes):
 #   a2 64 'ipfs' 58 22 <34-byte multihash> 64 'solc' 43 <3-byte version> 00 33
-# Every match is removed, not only the trailing one: GuardFactory embeds the SafeFirewallGuard
+# Every match is removed, not only the trailing one: GuardFactory's init code embeds the SafeFirewallGuard
 # creation code, and with it the guard's own metadata blob.
 set -euo pipefail
 

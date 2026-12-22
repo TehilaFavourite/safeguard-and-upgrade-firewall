@@ -23,7 +23,7 @@ backlog. No open-ended design rounds.
 - **Compiler:** Solidity 0.8.28, EVM `cancun` (`foundry.toml`). **Test tool:** forge `v1.8.5`,
   pinned exactly, locally and in CI (ADR 0022).
 - **Transient state:** use typed `transient` variables.
-- **Inline assembly is allowed in exactly two places in `src/`**, listed by name (ADR 0005). Both
+- **Inline assembly is allowed in exactly three places in `src/`**, listed by name (ADR 0005). All
   keep reads and writes to the minimum, have 100% line and branch coverage, and are fuzzed.
   1. **The per-token transient map** (ADR 0005): keccak-keyed `tstore`/`tload` and a bounded token
      list. Its slot derivation is documented and collision-tested.
@@ -32,11 +32,18 @@ backlog. No open-ended design rounds.
      **one `mload`**, and there is **no `mstore`**. Its assembly is marked `memory-safe`. It is
      fuzzed against a byte-by-byte reference, including fields ending at the last byte of the buffer
      (with non-zero memory beyond it) and offsets near `type(uint256).max`.
+  3. **The `create2` in `GuardFactory.deploy`** (ADR 0005, owner 2026-12-22;
+     `docs/factory-size-plan.md`): one `create2` of the verified init code held in memory, marked
+     `memory-safe`, with **no `mstore`**. The init-code hash check and the idempotence check (code at
+     the predicted address → return it) run **before** it, and a zero result reverts with
+     `GuardDeployFailed`. The failure path is tested.
 
   Anything else needs a new ADR first.
 - **Structure:**
   - one contract per responsibility, with pure logic in internal libraries;
-  - no external "pluggable policy" calls: one audited artifact and no extra call surface.
+  - no external "pluggable policy" calls: one audited artifact and no extra call surface. *(Revised
+    by ADR 0026, in principle:)* the one exception is `GuardPolicy`, which is fixed, codehash-pinned
+    and pure, is reached only by STATICCALL, and is never on the escape or cancellation path.
 - **Not upgradeable.** The guard is replaced only through the escape path (R1, ADR 0014).
 - **Errors:** custom errors only, no revert strings. Each error carries the data needed to
   diagnose it.
@@ -77,8 +84,9 @@ backlog. No open-ended design rounds.
    - `script/check-coverage-complete.sh`: every `src/` file except interfaces is in the coverage
      report, with 100% lines and at least 95% branches;
    - `script/check-contract-sizes.sh`: `forge build --sizes`, failing if `SafeFirewallGuard` runtime
-     exceeds 22,000 B, or `GuardFactory` exceeds EIP-170's 24,576 B. The factory embeds the guard's
-     init code, so it hits the limit first;
+     exceeds 24,000 B (576 B under EIP-170, owner 2026-12-22), `GuardFactory` runtime exceeds
+     EIP-170's 24,576 B, or either init code exceeds EIP-3860's 49,152 B. The factory embeds the
+     guard's init code in its own init code only (`docs/factory-size-plan.md`);
    - `script/check-seam-overrides.sh` and `script/check-guard-opcodes.sh`;
    - `script/gas-snapshot.sh --diff` (against the previous phase), then `script/gas-snapshot.sh` to
      update;

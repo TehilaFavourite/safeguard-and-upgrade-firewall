@@ -1,8 +1,24 @@
-# Factory Size Plan (not implemented)
+# Factory Size Plan
 
-**Status:** plan only. **Trigger:** implement when the factory's EIP-170 headroom drops below
-**4 KB**, i.e. a `GuardFactory` runtime above 20,480 B in `script/check-contract-sizes.sh`. As of
-Phase 4 it is 15,763 B (8,813 B headroom).
+**Status:** implemented 2026-12-22 (owner), after Phase 5, when the factory's headroom was 5,283 B
+and Phase 5 alone had used about 3.2 KB. Result: `GuardFactory` runtime 19,293 B → 1,820 B, init
+code 19,891 B. Decisions taken when the plan was implemented:
+- **`predict(config, initCode)`** (option A below). ADR 0007 is unchanged.
+- **CREATE2 by inline assembly**, as the third assembly exception (ADR 0005,
+  `docs/engineering-principles.md`): one `create2`, `memory-safe`, no `mstore`, after the hash
+  and idempotence checks; a zero result reverts with `GuardDeployFailed`.
+- **Hash source: an immutable computed in the factory constructor** from
+  `keccak256(type(SafeFirewallGuard).creationCode)`. This departs from the "pinned at build time"
+  wording in step 1. That wording was there to keep the guard's code out of the factory's
+  **runtime**. Code referenced only in the constructor lands in the factory's **init** code, which
+  EIP-3860 limits to 49,152 B, so the concern doesn't apply (measured: runtime 1,820 B). A literal
+  constant would break the coverage gate: `forge coverage` builds without the optimizer, so the
+  creation code and its hash differ, and every factory deploy in the tests would revert. A
+  constructor argument would make the hash a deployer's choice. The test
+  `test_Factory_InitCodeHashMatchesGuardCreationCode` checks the value.
+- **Guard size gate: 24,000 B** (576 B under EIP-170).
+
+The original plan follows.
 
 ## Problem
 

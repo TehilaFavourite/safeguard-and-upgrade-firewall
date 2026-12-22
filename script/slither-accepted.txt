@@ -10,7 +10,7 @@ naming-convention ISafeFirewallGuard.SAFE  # 5-8
 naming-convention ISafeFirewallGuard.MULTISEND_CALL_ONLY  # 5-8
 naming-convention ISafeFirewallGuard.PERMIT2  # 5-8
 naming-convention IGuardFactory.VERSION  # 5-8
-too-many-digits GuardFactory._predict  # 9
+too-many-digits GuardFactory.constructor  # 9
 immutable-states SafeFirewallGuard._expectedSingleton  # 10
 assembly MemoryReader._load  # 12
 timestamp SafeFirewallGuard.queueEscape  # 13-16
@@ -23,3 +23,8 @@ naming-convention ISafeFirewallGuard.ESCAPE_DELAY  # 19-22
 naming-convention ISafeFirewallGuard.CONFIG_DELAY  # 19-22
 naming-convention ISafeFirewallGuard.GUARDIAN_DELAY  # 19-22
 naming-convention ISafeFirewallGuard.EXPIRY_WINDOW  # 19-22
+assembly GuardFactory.deploy  # 24
+encode-packed-collision GuardFactory.deploy  # 25-26
+encode-packed-collision GuardFactory.predict  # 25-26
+naming-convention GuardFactory.GUARD_INITCODE_HASH  # 27-28
+naming-convention IGuardFactory.GUARD_INITCODE_HASH  # 27-28

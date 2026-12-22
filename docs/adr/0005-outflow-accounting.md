@@ -89,6 +89,20 @@ the pre-check.
      - fuzzed against a byte-by-byte reference, including fields ending at the last byte of the
        buffer (non-zero memory beyond it) and offsets near `type(uint256).max`;
      - 100% coverage.
+   **Third assembly exception: the `create2` in `GuardFactory.deploy` (owner, 2026-12-22).** The
+   factory deploys init code supplied by the caller and checked against `GUARD_INITCODE_HASH`
+   (`docs/factory-size-plan.md`), so the guard's code is not in the factory's runtime. Solidity's
+   `new` needs the contract type, which embeds the code again, so raw bytes need `create2`.
+   - **Rejected alternative:** calling the canonical deterministic deployment proxy. That needs no
+     assembly, but it makes the proxy the CREATE2 deployer (amending ADR 0007) and depends on a
+     contract outside this repo.
+   - **Constraints:**
+     - one `create2(0, add(code, 0x20), mload(code), salt)`, marked `memory-safe`, no `mstore`;
+     - the hash check and the idempotence check (code at the predicted address → return it) run
+       before it;
+     - a zero result reverts with `GuardDeployFailed(safe, predicted)`, and that path is tested
+       (`test_Factory_ConstructorRevertGivesGuardDeployFailed`);
+     - 100% coverage.
 4. **Time-based policies make blocked transactions come back to life.** A transaction blocked
    only by the rolling cap becomes valid again when the window rolls over, with no state change.
    See `docs/runbook.md`.
